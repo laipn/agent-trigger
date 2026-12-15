@@ -1,0 +1,33 @@
+#!/bin/sh
+# Pre-commit hook: check that the trigger table and skills folder agree.
+# Install: cp hooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+# Configure with environment variables:
+#   TRIGGER_TABLE  path to the trigger table (default: triggers.md)
+#   SKILLS_DIR     skills folder (default: .claude/skills if it exists)
+#   CHECKER        path to check_triggers.py (default: tools/check_triggers.py)
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+table=${TRIGGER_TABLE:-triggers.md}
+checker=${CHECKER:-tools/check_triggers.py}
+skills=${SKILLS_DIR:-}
+if [ -z "$skills" ] && [ -d .claude/skills ]; then
+  skills=.claude/skills
+fi
+
+# Nothing to check if this repo has no trigger table.
+if [ ! -f "$table" ]; then
+  exit 0
+fi
+
+if [ ! -f "$checker" ]; then
+  echo "pre-commit: checker not found: $checker" >&2
+  exit 1
+fi
+
+if [ -n "$skills" ]; then
+  python3 "$checker" --table "$table" --skills "$skills" --root "$root"
+else
+  python3 "$checker" --table "$table" --root "$root"
+fi

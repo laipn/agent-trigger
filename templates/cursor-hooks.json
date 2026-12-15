@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      { "command": ".cursor/hooks/session-rules.sh" }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": ".cursor/hooks/check-prompt.sh" }
+    ],
+    "afterFileEdit": [
+      { "command": ".cursor/hooks/after-edit.sh" }
+    ],
+    "postToolUse": [
+      { "command": ".cursor/hooks/after-tool.sh" }
+    ]
+  }
+}

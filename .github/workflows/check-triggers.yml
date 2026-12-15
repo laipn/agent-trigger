@@ -1,0 +1,34 @@
+name: check-triggers
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Run checker tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py' -v
+      - name: Check repo templates and example table
+        run: |
+          python3 tools/check_triggers.py --table templates/AGENTS.md --skills templates --root .
+          python3 tools/check_triggers.py --table docs/model.md --root .
+      - name: Check project trigger table
+        run: |
+          if [ -f triggers.md ]; then
+            if [ -d .claude/skills ]; then
+              python3 tools/check_triggers.py --table triggers.md --skills .claude/skills --root .
+            else
+              python3 tools/check_triggers.py --table triggers.md --root .
+            fi
+          else
+            echo "No triggers.md in the repo root. Skipping."
+          fi
