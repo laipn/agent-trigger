@@ -10,6 +10,7 @@ The repo is mostly documentation. It defines a small model, describes three ways
 - [docs/description-injection.md](docs/description-injection.md): putting a trigger line in a skill description, with a worked example.
 - [docs/prompt-hooks.md](docs/prompt-hooks.md): deterministic hooks in Claude Code, Cursor and Codex, and always-on rule files.
 - [docs/safety.md](docs/safety.md): risks of self-updating instructions and rules for limiting them.
+- [docs/faq.md](docs/faq.md): answers to "why not just…?" questions about these choices.
 - [templates/](templates/): a skill template, an AGENTS.md trigger table, and hook configs for Claude Code and Cursor.
 - [tools/check_triggers.py](tools/check_triggers.py): checks that a trigger table and a skills folder agree.
 - [hooks/pre-commit](hooks/pre-commit) and [.github/workflows/check-triggers.yml](.github/workflows/check-triggers.yml): run the checker before a commit and in CI.
