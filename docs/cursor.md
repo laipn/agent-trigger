@@ -1,0 +1,110 @@
+# Cursor rules and hooks
+
+Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives a worked example for the edit checks of a rule doc.
+
+It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor).
+
+## Rules
+
+Project rules are `.mdc` files in `.cursor/rules/`, and they can sit in subfolders. A plain `.md` file in that folder is ignored by the rules system. Each rule has frontmatter with three fields, `description`, `globs` and `alwaysApply`, and their combination decides when the rule is included:
+
+| `alwaysApply` | `description` | `globs` | Behavior |
+| --- | --- | --- | --- |
+| `true` | ignored | ignored | Included in every chat session |
+| `false` | any | provided | Attached when a matching file is in context |
+| `false` | provided | omitted | The agent reads the description and pulls the rule in when it judges it relevant |
+| `false` | omitted | omitted | Included only when the rule is `@`-mentioned in chat |
+
+`globs` takes path patterns, with several patterns separated by commas. User rules are global preferences set in the app, and team rules come from the dashboard. When rules conflict, team rules take precedence over project rules, and project rules over user rules.
+
+A rule's content reaches the model as written. A file mentioned in a rule, such as `@checks.md`, is not inlined. The agent reads it with its tools when it decides to, so text that must always be in context goes in the rule body.
+
+Every rule is prompt-only enforcement. Cursor decides when to load it, but the model still decides whether to follow it.
+
+## Hooks
+
+Hooks are set in a `hooks.json` file with `"version": 1`. Project hooks live at `<project>/.cursor/hooks.json` and run from the project root, so their commands use paths such as `.cursor/hooks/check.py`. User hooks live at `~/.cursor/hooks.json` and run from `~/.cursor/`. Enterprise and team hooks also exist, and project hooks run in any trusted workspace. Hook scripts get the event as JSON on stdin and return JSON on stdout. On Windows, the desktop app runs hook commands through PowerShell.
+
+Each hook definition takes `command`, and optionally `type` (`"command"` or `"prompt"`), `timeout`, `matcher`, `failClosed` and, for `stop` and `subagentStop`, `loop_limit`. A `matcher` is a regular expression. For `afterFileEdit` it is tested against the fixed value `Write`, not against the file path, so a hook that should act only on one file checks `file_path` in its script.
+
+| Event | When it fires | What it can return |
+| --- | --- | --- |
+| `sessionStart` | A new conversation is created | `additional_context`, added to the initial context, and `env`. It runs without waiting, so it cannot block |
+| `beforeSubmitPrompt` | After the user sends, before the request | `"continue": false` to block the prompt, with `user_message`. No field adds context |
+| `preToolUse` | Before any tool call | `"permission": "deny"` to block, with `agent_message` fed back to the agent. `"ask"` is accepted but not enforced |
+| `beforeShellExecution`, `beforeMCPExecution` | Before a shell command or MCP call | `"permission"` set to `"allow"`, `"deny"` or `"ask"` |
+| `postToolUse` | After a tool call succeeds | `additional_context`, injected after the tool result |
+| `afterFileEdit` | After the agent edits a file | The input has `file_path` and `edits`. The docs list no output fields |
+| `stop` | The agent loop ends | `followup_message`, which Cursor submits as the next user message when it is non-empty |
+| `subagentStop` | A subagent finishes | `followup_message`, consumed only when the subagent's status is `"completed"` |
+
+Exit code `2` blocks the action, like `"permission": "deny"`. A crash, timeout or other non-zero exit lets the action continue unless the hook sets `failClosed: true`. The `stop` input has `status` (`"completed"`, `"aborted"` or `"error"`) and `loop_count`. The default `loop_limit` is 5 automatic follow-ups per script.
+
+## Enforcement levels
+
+| Trigger event | Rule | Hook | Level with the hook |
+| --- | --- | --- | --- |
+| Session start | An `alwaysApply` rule is in context every session | `sessionStart` returns `additional_context` | The text is always added, and following it is still up to the model |
+| User message | An `alwaysApply` rule, or a rule with a `description` | `beforeSubmitPrompt` can block a prompt but cannot add context | Blocking is guaranteed. Adding a per-turn check to context is not, so pair it with a script that reports a miss |
+| File edit | A rule with `globs` is attached when a matching file is in context | `afterFileEdit` runs a script on the edited file | The script always runs. It records its result, because `afterFileEdit` has no documented output |
+| Agent finishes | None | `stop` returns `followup_message` | Findings go back to the agent, which keeps going until they are gone or `loop_limit` is reached |
+| Tool call | None | `preToolUse` denies, `postToolUse` adds context | Blocking and context injection are guaranteed |
+| Shell command | None | `beforeShellExecution` allows, denies or asks | Blocking is guaranteed |
+| Commit or push | None | None. Use a git hook or continuous integration (CI) | See [the enforcement points](model.md#enforcement-point) |
+
+A hook guarantees that its script runs. When the script's result reaches the model as text, such as `additional_context` or `followup_message`, acting on that text is still up to the model. The gain is that a missed check is reported every time, instead of depending on the model remembering to run it.
+
+## Worked example: edit checks for a rule doc
+
+Goal: when the agent edits `RULES.md`, the scripted checker runs, and the agent does not finish while findings remain. The judgment checks, which need the model, stay in the rule.
+
+1. **Rule.** Copy [templates/cursor/rules/edit-checks.mdc](../templates/cursor/rules/edit-checks.mdc) to `.cursor/rules/edit-checks.mdc`. Its `globs` attach it when `RULES.md` is in context, and its body tells the agent to run the edit checks and to act on findings a `stop` hook sends back. This part is best effort.
+
+   ```markdown
+   ---
+   description: Edit checks for the rule doc
+   globs: "docs/RULES.md, **/RULES.md"
+   alwaysApply: false
+   ---
+
+   # Edit checks
+
+   - After you edit `RULES.md`, run the edit checks that its trigger table names for that edit, reading each check fresh.
+   - Before you finish, make sure `python tools/check.py docs/RULES.md` prints no findings, or that each finding left is suppressed with a reason.
+   - When a `stop` hook sends back findings, fix them and run the checker again before you finish.
+   ```
+
+2. **Hooks.** Copy [templates/cursor/hooks.json](../templates/cursor/hooks.json) to `.cursor/hooks.json`, and the two scripts in [templates/cursor/hooks/](../templates/cursor/hooks/) to `.cursor/hooks/`.
+
+   ```json
+   {
+     "version": 1,
+     "hooks": {
+       "afterFileEdit": [
+         { "command": "python .cursor/hooks/after_edit_check.py", "timeout": 120 }
+       ],
+       "stop": [
+         { "command": "python .cursor/hooks/stop_check.py", "timeout": 120, "loop_limit": 3 }
+       ]
+     }
+   }
+   ```
+
+3. **After an edit.** `after_edit_check.py` reads `file_path` from stdin. When the file is `RULES.md`, it runs the checker and writes the findings to a record file in the temporary folder, named from the conversation id.
+4. **When the agent stops.** `stop_check.py` looks for that record. When it exists, it runs the checker again, so fixes made after the last edit count. If findings remain, it returns a `followup_message` that lists them and asks the agent to fix them. If the checker is clean, it deletes the record and returns nothing. It does nothing when the conversation did not edit `RULES.md`, or when `status` is not `"completed"`.
+
+The scripts are written in Python, so the same command works on Windows, macOS and Linux. Change `DOC_NAMES` and `CHECKER` in the scripts for another doc or checker. The checker is expected to print each finding on a line that starts with `finding:` and to exit with 1 when findings remain.
+
+Limits of this setup:
+
+- `afterFileEdit` fires after the agent edits a file. An edit made by a shell command or by another program does not fire it, so the `stop` hook checks only conversations where an agent edit fired.
+- The `stop` hook covers the scripted checker only. A judgment check still depends on the rule, unless a prompt-based hook or a later review covers it.
+- `loop_limit` stops the follow-ups after its count. Findings left at that point stay in the doc until a later check, a git hook or CI reports them.
+
+## The Terminal UI
+
+The docs describe a second surface, the Terminal UI, which reads rules and hooks differently. It loads plain `*.md` files from `.grok/rules/`, and plain `*.md` files directly in `.cursor/rules/`, in full every session, and it does not read `.mdc` files. It reads hooks from `*.json` files under `.grok/hooks/` with PascalCase event names, and it also reads `.cursor/hooks.json`. Project hooks there need a trust step first. A rule set meant for both surfaces needs a copy as `*.md` in `.grok/rules/`, or its content in `AGENTS.md`, which both surfaces read. The Terminal UI pages are linked from the top of the [Hooks](https://cursor.com/docs/agent/hooks) and [Rules](https://cursor.com/docs/context/rules) pages.
+
+## Security
+
+Hooks are code with the user's shell permissions. Keep hook scripts in reviewed repos, review changes to `.cursor/hooks.json` like code changes, and do not let a hook copy fetched text into a follow-up message as instructions. See [safety.md](safety.md).

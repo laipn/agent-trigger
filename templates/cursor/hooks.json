@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "afterFileEdit": [
+      { "command": "python .cursor/hooks/after_edit_check.py", "timeout": 120 }
+    ],
+    "stop": [
+      { "command": "python .cursor/hooks/stop_check.py", "timeout": 120, "loop_limit": 3 }
+    ]
+  }
+}

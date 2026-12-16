@@ -48,6 +48,8 @@ Because `beforeSubmitPrompt` cannot add context, a per-turn check in Cursor is b
 
 Example: [templates/cursor-hooks.json](../templates/cursor-hooks.json).
 
+For Cursor rules, the enforcement level of each trigger, and a worked example with an `afterFileEdit` hook and a `stop` hook, see [cursor.md](cursor.md).
+
 ## Codex
 
 Docs: [Hooks](https://developers.openai.com/codex/hooks).

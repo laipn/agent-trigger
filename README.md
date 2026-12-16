@@ -9,9 +9,10 @@ The repo is mostly documentation. It defines a small model, describes three ways
 - [docs/model.md](docs/model.md): the event, condition, trigger and action model, enforcement points, and an example trigger table.
 - [docs/description-injection.md](docs/description-injection.md): putting a trigger line in a skill description, with a worked example.
 - [docs/prompt-hooks.md](docs/prompt-hooks.md): deterministic hooks in Claude Code, Cursor and Codex, and always-on rule files.
+- [docs/cursor.md](docs/cursor.md): Cursor rules and hooks, the enforcement level each gives a trigger, and a worked example for the edit checks of a rule doc.
 - [docs/safety.md](docs/safety.md): risks of self-updating instructions and rules for limiting them.
 - [docs/faq.md](docs/faq.md): answers to "why not just…?" questions about these choices.
-- [templates/](templates/): a skill template, an AGENTS.md trigger table, and hook configs for Claude Code and Cursor.
+- [templates/](templates/): a skill template, an AGENTS.md trigger table, hook configs for Claude Code and Cursor, and a Cursor rule and hook scripts for edit checks.
 - [tools/check_triggers.py](tools/check_triggers.py): checks that a trigger table and a skills folder agree.
 - [hooks/pre-commit](hooks/pre-commit) and [.github/workflows/check-triggers.yml](.github/workflows/check-triggers.yml): run the checker before a commit and in CI.
 
@@ -20,7 +21,7 @@ The repo is mostly documentation. It defines a small model, describes three ways
 1. List your triggers in a table. Copy [templates/AGENTS.md](templates/AGENTS.md) to `triggers.md` in your project and edit it. Give every trigger an enforcement point.
 2. Pick an enforcement point for each trigger. See the table below.
 3. Implement each trigger:
-   - For a tool hook, copy the config from [templates/claude-code-settings.json](templates/claude-code-settings.json) or [templates/cursor-hooks.json](templates/cursor-hooks.json).
+   - For a tool hook, copy the config from [templates/claude-code-settings.json](templates/claude-code-settings.json) or [templates/cursor-hooks.json](templates/cursor-hooks.json). For Cursor edit checks, see the rule and hooks in [templates/cursor/](templates/cursor/) and [docs/cursor.md](docs/cursor.md).
    - For a prompt-only trigger in a harness with skills, copy [templates/SKILL.md](templates/SKILL.md) and put the trigger line in its description.
    - For an always-on rule file, add the trigger table to AGENTS.md, CLAUDE.md or a Cursor rule.
 4. Run the checker:

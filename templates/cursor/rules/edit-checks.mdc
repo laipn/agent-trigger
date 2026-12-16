@@ -1,0 +1,13 @@
+---
+description: Edit checks for the rule doc
+globs: "docs/RULES.md, **/RULES.md"
+alwaysApply: false
+---
+
+# Edit checks
+
+This rule is attached when `RULES.md` is in context. It is context for the agent, not enforcement: the hooks in `.cursor/hooks.json` run the scripted checker whatever the agent does.
+
+- After you edit `RULES.md`, run the edit checks that its trigger table names for that edit, reading each check fresh.
+- Before you finish, make sure `python tools/check.py docs/RULES.md` prints no findings, or that each finding left is suppressed with a reason.
+- When a `stop` hook sends back findings, fix them and run the checker again before you finish.
