@@ -21,6 +21,7 @@ jobs:
         run: |
           python3 tools/check_triggers.py --table templates/AGENTS.md --skills templates --root .
           python3 tools/check_triggers.py --table docs/model.md --root .
+          python3 tools/check_triggers.py --table docs/cursor.md --root .
       - name: Check project trigger table
         run: |
           if [ -f triggers.md ]; then

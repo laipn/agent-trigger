@@ -45,5 +45,6 @@ Prompt-only triggers depend on the model. The other three run without it. A trig
 | config-changed | File change | `config.yaml` changed on disk | Reload the config | file watcher |
 | before-commit | Commit | `triggers.md` exists | tools/check_triggers.py | VCS hook |
 | before-push | Push or pull request | Always | tools/check_triggers.py | VCS hook |
+| new-task-handoff | Agent finishes | The user gave a new task while work was already running | Report a miss when the reply has no new worker link | tool hook |
 
 The ID column is how the checker matches triggers to skills. A skill claims a trigger by naming its ID. See [tools/check_triggers.py](../tools/check_triggers.py) for the formats it accepts.

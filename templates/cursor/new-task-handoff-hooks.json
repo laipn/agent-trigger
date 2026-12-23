@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      { "command": "python .cursor/hooks/record_prompt.py", "timeout": 10 }
+    ],
+    "afterAgentResponse": [
+      { "command": "python .cursor/hooks/record_reply.py", "timeout": 10 }
+    ],
+    "stop": [
+      { "command": "python .cursor/hooks/new_task_handoff_stop.py", "timeout": 10, "loop_limit": 3 }
+    ]
+  }
+}

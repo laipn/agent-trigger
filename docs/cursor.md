@@ -1,8 +1,8 @@
 # Cursor rules and hooks
 
-Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives a worked example for the edit checks of a rule doc.
+Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc and for a new task while work is running.
 
-It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor).
+It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Two worked examples follow: edit checks for a rule doc, and a stop check for a new task while work is running.
 
 ## Rules
 
@@ -100,6 +100,63 @@ Limits of this setup:
 - `afterFileEdit` fires after the agent edits a file. An edit made by a shell command or by another program does not fire it, so the `stop` hook checks only conversations where an agent edit fired.
 - The `stop` hook covers the scripted checker only. A judgment check still depends on the rule, unless a prompt-based hook or a later review covers it.
 - `loop_limit` stops the follow-ups after its count. Findings left at that point stay in the doc until a later check, a git hook or CI reports them.
+
+## Worked example: new task while work is running
+
+Goal: when the agent finishes, if the user gave a new task while work was already running and the reply has no new worker link, report a miss. The check does not start the session.
+
+| ID | Event | Condition | Action | Enforcement |
+| --- | --- | --- | --- | --- |
+| new-task-handoff | Agent finishes | The user gave a new task while work was already running | Report a miss when the reply has no new worker link | tool hook |
+
+1. **Always-on rule.** Copy [templates/cursor/rules/new-task-handoff.mdc](../templates/cursor/rules/new-task-handoff.mdc) to `.cursor/rules/new-task-handoff.mdc`. Its `alwaysApply` keeps the handoff in context every session. This part is best effort.
+
+   ```markdown
+   ---
+   description: New-task handoff while work is running
+   alwaysApply: true
+   ---
+
+   # New-task handoff
+
+   - When the user gives a new task while work is already running, start a new session to finish the current work, take the new task in this session, and put the new worker chat URL in the reply.
+   - Mark work that is still running with a `PLAN:` line, so the stop check can see that work was already running.
+   - When a `stop` hook reports a new-task handoff miss, do that handoff and put the new worker chat URL in the reply. The check does not start the session.
+   ```
+
+2. **Hooks and recorders.** Copy [templates/cursor/new-task-handoff-hooks.json](../templates/cursor/new-task-handoff-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/handoff_state.py](../templates/cursor/hooks/handoff_state.py), [templates/cursor/hooks/record_prompt.py](../templates/cursor/hooks/record_prompt.py), [templates/cursor/hooks/record_reply.py](../templates/cursor/hooks/record_reply.py) and [templates/cursor/hooks/new_task_handoff_stop.py](../templates/cursor/hooks/new_task_handoff_stop.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these three events to it.
+
+   ```json
+   {
+     "version": 1,
+     "hooks": {
+       "beforeSubmitPrompt": [
+         { "command": "python .cursor/hooks/record_prompt.py", "timeout": 10 }
+       ],
+       "afterAgentResponse": [
+         { "command": "python .cursor/hooks/record_reply.py", "timeout": 10 }
+       ],
+       "stop": [
+         { "command": "python .cursor/hooks/new_task_handoff_stop.py", "timeout": 10, "loop_limit": 3 }
+       ]
+     }
+   }
+   ```
+
+3. **On each user prompt.** `record_prompt.py` saves the prompt. Work was already running when the previous recorded reply has a `PLAN:` line. The prompt counts as a new task unless it is a short acknowledgement, a status question, or the miss follow-up itself. The hook returns `"continue": true` and does not start a session.
+4. **After the reply.** `record_reply.py` saves the assistant text and any `https://cursor.com/agents/<id>` links in it.
+5. **When the agent stops.** `new_task_handoff_stop.py` runs only when `status` is `"completed"`. If the saved prompt was a new task, work was already running, and the reply has no worker link that was absent from the previous reply, it returns this `followup_message`:
+
+   > New-task handoff miss: the user gave a new task while work was already running, and the reply has no new worker link. Start a new session to finish the current work, take the new task in this session, and put the new worker chat URL in the reply. This check does not start the session.
+
+   The agent then does the handoff. The check itself does not create a session, call a network API, or start a worker.
+
+Limits of this setup:
+
+- The scripted check treats a `PLAN:` line as the sign that work was already running. A reply that leaves work running without that line is not caught.
+- Whether a prompt is a new task is a short exclusion list, not a full reading of the request. A status question that does not match the list can be reported, and a new task worded as a short acknowledgement is not.
+- Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
+- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
 
 ## The Terminal UI
 

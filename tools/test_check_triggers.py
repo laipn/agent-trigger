@@ -89,7 +89,7 @@ class CleanCases(Base):
         self.assertEqual(code, 0, out.getvalue())
 
     def test_repo_templates_and_example_are_clean(self):
-        for table, skills in (("templates/AGENTS.md", "templates"), ("docs/model.md", None)):
+        for table, skills in (("templates/AGENTS.md", "templates"), ("docs/model.md", None), ("docs/cursor.md", None)):
             argv = ["--table", os.path.join(REPO, table), "--root", REPO]
             if skills:
                 argv += ["--skills", os.path.join(REPO, skills)]
