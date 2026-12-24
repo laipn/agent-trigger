@@ -24,34 +24,52 @@ def main():
     if ns.save_failed():
         print(json.dumps({"followup_message": ns.MISS_MESSAGE}))
         return 0
-    state = ns.load_state(conversation_id)
+    try:
+        state = ns.load_state(conversation_id)
+    except ns.StateError:
+        print(json.dumps({"followup_message": ns.MISS_MESSAGE}))
+        return 0
     if not state:
         return 0
     expected = state.get("generation_id")
     if expected and generation_id and expected != generation_id:
         return 0
-    due = bool(state.get("report_due") or state.get("pending_miss"))
+    due = bool(state.get("report_due") or state.get("pending_miss") or state.get("unfinished"))
     missing = ns.missing_next_steps(state) if due else []
     if not missing:
-        if not (state.get("unfinished") or state.get("linked")):
+        def clear_turn(current):
+            current_generation = current.get("generation_id")
+            if current_generation and generation_id and current_generation != generation_id:
+                return
+            current["pending_miss"] = False
+            current["report_due"] = False
+            if not (current.get("unfinished") or current.get("linked")):
+                current["_delete"] = True
+        try:
+            updated = ns.update_state(conversation_id, clear_turn)
+        except Exception as exc:
+            sys.stderr.write("coordinator next-step stop failed: %s\n" % exc)
+            return 0
+        if updated.get("_delete"):
             ns.delete_state(conversation_id)
-        else:
-            def clear_turn(current):
-                current["pending_miss"] = False
-                current["report_due"] = False
-                current["sent"] = []
-            try:
-                ns.update_state(conversation_id, clear_turn)
-            except Exception as exc:
-                sys.stderr.write("coordinator next-step stop failed: %s\n" % exc)
         return 0
+
     def mutate(current):
+        current_generation = current.get("generation_id")
+        if current_generation and generation_id and current_generation != generation_id:
+            current["_stale"] = True
+            return
         current["pending_miss"] = True
         current["report_due"] = True
+
     try:
-        ns.update_state(conversation_id, mutate)
+        updated = ns.update_state(conversation_id, mutate)
     except Exception as exc:
         sys.stderr.write("coordinator next-step stop failed: %s\n" % exc)
+        print(json.dumps({"followup_message": ns.MISS_MESSAGE}))
+        return 0
+    if updated.get("_stale"):
+        return 0
     ids = ", ".join(missing)
     print(json.dumps({
         "followup_message": ns.MISS_MESSAGE + " Unfinished workers: " + ids + "."

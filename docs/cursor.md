@@ -270,8 +270,9 @@ Goal: when a worker reports and its task is still unfinished, the coordinator se
 
 Limits of this setup:
 
-- The scripted check treats a prompt with a worker chat id and report language as a worker report. A report that names no worker id is not caught.
+- The scripted check treats a prompt or tool result with a worker chat id and report language as a worker report. A report that names no worker id is not caught.
 - A user-visible reply that names the next step is still a miss until `SendToAgent` or a `Task` resume is recorded.
+- A send to the target worker counts as the next step. The check does not judge whether the message text is a next step.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
 

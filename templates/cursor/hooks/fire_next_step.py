@@ -24,29 +24,29 @@ def main():
     def mutate(state):
         followup = ns.is_followup_prompt(prompt)
         pending = bool(state.get("pending_miss"))
+        current_generation = state.get("generation_id")
+        outstanding = bool(ns.missing_next_steps(state) or state.get("report_due") or pending)
+        if (
+            current_generation
+            and generation_id
+            and current_generation != generation_id
+            and outstanding
+            and not followup
+            and not ns.is_worker_report(prompt)
+        ):
+            return
         state["generation_id"] = generation_id
         state["followup"] = followup or pending
         if followup:
             state["pending_miss"] = True
+            state["report_due"] = True
             return
-        state["sent"] = []
         state.pop("last_reply", None)
         if ns.is_worker_report(prompt):
-            linked = list(state.get("linked") or [])
-            unfinished = list(state.get("unfinished") or [])
-            for worker in ns.worker_ids(prompt):
-                if worker not in linked:
-                    linked.append(worker)
-                if ns.report_is_finished(prompt):
-                    unfinished = [w for w in unfinished if w != worker]
-                elif worker not in unfinished:
-                    unfinished.append(worker)
-            state["linked"] = linked
-            state["unfinished"] = unfinished
-            state["report_due"] = bool(unfinished) and not ns.report_is_finished(prompt)
+            ns.apply_report(state, prompt)
         else:
-            state["report_due"] = False
-        state["pending_miss"] = pending
+            state["report_due"] = bool(ns.missing_next_steps(state) or state.get("unfinished"))
+        state["pending_miss"] = pending or bool(ns.missing_next_steps(state))
 
     try:
         ns.update_state(conversation_id, mutate)

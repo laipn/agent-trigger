@@ -28,12 +28,18 @@ REPORT_HINT = re.compile(
 )
 FINISHED = re.compile(
     r"\b(task is finished|task finished|work is finished|work finished|"
-    r"finished its task|completed its task|DONE:)\b",
+    r"finished its task|completed its task|task is done|work is done)\b|"
+    r"\bDONE:(?:\s|$)",
     re.IGNORECASE,
 )
 UNFINISHED = re.compile(
     r"\b(unfinished|still working|in progress|not finished|idle|"
-    r"remaining work|next step)\b",
+    r"remaining work)\b",
+    re.IGNORECASE,
+)
+NEGATED_UNFINISHED = re.compile(
+    r"\b(not unfinished|no remaining work|nothing unfinished|"
+    r"no unfinished)\b",
     re.IGNORECASE,
 )
 SEND_TOOLS = {
@@ -45,6 +51,11 @@ LAUNCH_TOOLS = {
     "task",
     "creategoal",
 }
+LOCK_STALE_S = 5.0
+
+
+class StateError(Exception):
+    """Existing conversation state could not be read."""
 
 
 def state_folder():
@@ -66,13 +77,51 @@ def fail_path():
     return os.path.join(state_folder(), "save-failed")
 
 
+def _pid_alive(pid):
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _lock_stale(lock):
+    try:
+        age = time.time() - os.path.getmtime(lock)
+    except OSError:
+        return True
+    pid = 0
+    try:
+        with open(lock, encoding="utf-8") as f:
+            text = f.read().strip()
+        if text.isdigit():
+            pid = int(text)
+    except OSError:
+        return True
+    if pid and not _pid_alive(pid):
+        return True
+    return age >= LOCK_STALE_S and not pid
+
+
 def _lock(path):
     lock = path + ".lock"
     for _ in range(50):
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, str(os.getpid()).encode())
+            except OSError:
+                pass
             return fd, lock
         except FileExistsError:
+            if _lock_stale(lock):
+                try:
+                    os.remove(lock)
+                except OSError:
+                    pass
+                continue
             time.sleep(0.02)
     raise OSError("coordinator next-step state lock timed out")
 
@@ -88,16 +137,38 @@ def _unlock(fd, lock):
         pass
 
 
-def load_state(conversation_id):
-    path = state_path(conversation_id)
+def _read_state_file(path):
     if not os.path.exists(path):
         return {}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    except Exception as exc:
+        raise StateError("coordinator next-step state is unreadable") from exc
+    if not isinstance(data, dict):
+        raise StateError("coordinator next-step state is unreadable")
+    return data
+
+
+def _clear_fail_marker():
+    if os.path.exists(fail_path()):
+        try:
+            os.remove(fail_path())
+        except OSError:
+            pass
+
+
+def _write_fail_marker():
+    try:
+        with open(fail_path(), "w", encoding="utf-8") as f:
+            f.write("save failed\n")
+        os.chmod(fail_path(), 0o600)
+    except OSError:
+        pass
+
+
+def load_state(conversation_id):
+    return _read_state_file(state_path(conversation_id))
 
 
 def save_state(conversation_id, data):
@@ -114,15 +185,9 @@ def save_state(conversation_id, data):
             os.chmod(path, 0o600)
         except OSError:
             pass
-        if os.path.exists(fail_path()):
-            os.remove(fail_path())
+        _clear_fail_marker()
     except Exception:
-        try:
-            with open(fail_path(), "w", encoding="utf-8") as f:
-                f.write("save failed\n")
-            os.chmod(fail_path(), 0o600)
-        except OSError:
-            pass
+        _write_fail_marker()
         raise
     finally:
         if os.path.exists(tmp):
@@ -137,15 +202,7 @@ def update_state(conversation_id, mutator):
     path = state_path(conversation_id)
     fd, lock = _lock(path)
     try:
-        state = {}
-        if os.path.exists(path):
-            try:
-                with open(path, encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    state = data
-            except Exception:
-                state = {}
+        state = _read_state_file(path)
         mutator(state)
         tmp = path + "." + str(os.getpid()) + ".tmp"
         handle = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
@@ -156,13 +213,10 @@ def update_state(conversation_id, mutator):
             os.chmod(path, 0o600)
         except OSError:
             pass
+        _clear_fail_marker()
         return state
     except Exception:
-        try:
-            with open(fail_path(), "w", encoding="utf-8") as f:
-                f.write("save failed\n")
-        except OSError:
-            pass
+        _write_fail_marker()
         raise
     finally:
         _unlock(fd, lock)
@@ -200,11 +254,67 @@ def is_worker_report(prompt):
     return bool(REPORT_HINT.search(text) or UNFINISHED.search(text) or FINISHED.search(text))
 
 
-def report_is_finished(prompt):
-    text = prompt or ""
-    if UNFINISHED.search(text):
+def report_is_finished(text):
+    body = NEGATED_UNFINISHED.sub(" ", text or "")
+    if UNFINISHED.search(body):
         return False
-    return bool(FINISHED.search(text))
+    return bool(FINISHED.search(body))
+
+
+def report_slices(prompt):
+    text = prompt or ""
+    matches = list(AGENT_ID.finditer(text))
+    if not matches:
+        return []
+    slices = []
+    for index, match in enumerate(matches):
+        start = 0 if index == 0 else matches[index - 1].end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        slices.append((match.group(0).lower(), text[start:end]))
+    return slices
+
+
+def classify_reports(prompt):
+    finished = []
+    unfinished = []
+    slices = report_slices(prompt)
+    if len(slices) <= 1:
+        worker = slices[0][0] if slices else None
+        if worker:
+            if report_is_finished(prompt):
+                finished.append(worker)
+            else:
+                unfinished.append(worker)
+        return finished, unfinished
+    for worker, chunk in slices:
+        if report_is_finished(chunk):
+            finished.append(worker)
+        else:
+            unfinished.append(worker)
+    return finished, unfinished
+
+
+def apply_report(state, text):
+    if not is_worker_report(text):
+        return
+    linked = list(state.get("linked") or [])
+    unfinished = [w.lower() for w in (state.get("unfinished") or [])]
+    sent = [w.lower() for w in (state.get("sent") or [])]
+    finished_ids, unfinished_ids = classify_reports(text)
+    for worker in finished_ids + unfinished_ids:
+        if worker not in linked:
+            linked.append(worker)
+    for worker in finished_ids:
+        unfinished = [w for w in unfinished if w != worker]
+        sent = [w for w in sent if w != worker]
+    for worker in unfinished_ids:
+        if worker not in unfinished:
+            unfinished.append(worker)
+        sent = [w for w in sent if w != worker]
+    state["linked"] = linked
+    state["unfinished"] = unfinished
+    state["sent"] = sent
+    state["report_due"] = bool(unfinished)
 
 
 def tool_name(event):
@@ -240,8 +350,6 @@ def sent_worker_ids(event):
         resume = payload.get("resume") or payload.get("agent_id") or payload.get("agentId")
         if resume:
             ids.extend(worker_ids(str(resume)))
-        output = event.get("tool_output") or event.get("result") or ""
-        ids.extend(worker_ids(str(output)))
     cleaned = []
     seen = set()
     for worker in ids:
@@ -259,7 +367,14 @@ def launched_worker_ids(event):
     if payload.get("resume"):
         return []
     output = event.get("tool_output") or event.get("result") or ""
-    return worker_ids(str(output) + " " + json.dumps(payload))
+    return worker_ids(str(output))
+
+
+def tool_report_text(event):
+    output = event.get("tool_output") or event.get("result") or event.get("tool_result") or ""
+    if isinstance(output, dict):
+        return json.dumps(output)
+    return str(output or "")
 
 
 def missing_next_steps(state):

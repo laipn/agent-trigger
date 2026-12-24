@@ -29,10 +29,6 @@ def main():
         for worker in ns.launched_worker_ids(event):
             if worker not in linked:
                 linked.append(worker)
-            if worker not in unfinished:
-                unfinished.append(worker)
-            if worker not in sent:
-                sent.append(worker)
         name, payload = ns.unwrap_tool(event)
         if name in ns.SEND_TOOLS or name.endswith("sendtoagent") or (
             name in ns.LAUNCH_TOOLS and payload.get("resume")
@@ -45,6 +41,9 @@ def main():
         state["linked"] = linked
         state["unfinished"] = unfinished
         state["sent"] = sent
+        report = ns.tool_report_text(event)
+        if ns.is_worker_report(report):
+            ns.apply_report(state, report)
 
     try:
         ns.update_state(conversation_id, mutate)

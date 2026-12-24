@@ -197,6 +197,64 @@ class NextStepCheck(unittest.TestCase):
         data = json.loads(self.stop())
         self.assertIn("Send each unfinished linked worker", data["followup_message"])
 
+    def test_mixed_reports_classify_each_worker(self):
+        other = "bc-0f424236-f81d-50cb-900f-ac39ca6d639b"
+        self.prompt(
+            "Worker %s reports: DONE: the task is finished. "
+            "Worker %s reports: the task is unfinished."
+            % (WORKER, other)
+        )
+        self.reply(NOTICE)
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn(other, data["followup_message"])
+        self.assertNotIn(WORKER, data["followup_message"].split("Unfinished workers:")[-1])
+
+    def test_later_ordinary_prompt_keeps_an_outstanding_obligation(self):
+        self.prompt(REPORT)
+        self.reply(NOTICE)
+        self.assertEqual(self.stop(status="aborted"), "")
+        self.prompt("What is the Angel verify count?")
+        self.reply("The check is still running.")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn(WORKER, data["followup_message"])
+
+    def test_sent_worker_is_not_asked_again_after_another_report(self):
+        other = "bc-0f424236-f81d-50cb-900f-ac39ca6d639b"
+        self.prompt(REPORT)
+        self.tool("SendToAgent", {"agent_id": WORKER, "message": "Next step: Roleplay stream."})
+        self.reply(NOTICE)
+        self.assertEqual(self.stop(), "")
+        self.prompt("Worker %s reports: the task is unfinished." % other)
+        self.tool("SendToAgent", {"agent_id": other, "message": "Next step: continue."})
+        self.reply(NOTICE)
+        self.assertEqual(self.stop(), "")
+
+    def test_tool_result_report_requires_a_next_step(self):
+        self.prompt("Continue the rebuild.")
+        self.tool("Read", {"path": "report.txt"}, output=REPORT)
+        self.reply(NOTICE)
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn(WORKER, data["followup_message"])
+
+    def test_launched_worker_does_not_require_a_later_next_step(self):
+        other = "bc-0f424236-f81d-50cb-900f-ac39ca6d639b"
+        self.prompt("Start the rebuild.")
+        self.tool("Task", {"description": "rebuild"}, output="Started %s" % WORKER)
+        self.reply("Started the worker.")
+        self.assertEqual(self.stop(), "")
+        self.prompt("Worker %s reports: the task is unfinished." % other)
+        self.tool("SendToAgent", {"agent_id": other, "message": "Next step: continue."})
+        self.reply(NOTICE)
+        self.assertEqual(self.stop(), "")
+
+    def test_done_marker_with_following_text_counts_as_finished(self):
+        self.prompt("Worker %s reports: DONE: archive delivered." % WORKER)
+        self.reply("The worker finished.")
+        self.assertEqual(self.stop(), "")
+
     def test_docs_heading_matches_the_setup_anchor(self):
         path = os.path.join(REPO, "docs", "cursor.md")
         with open(path, encoding="utf-8") as f:
