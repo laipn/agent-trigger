@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -199,6 +200,37 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("PLAN: The check is still running.")
         data = json.loads(self.stop())
         self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_stale_lock_recovery_keeps_a_fresh_lock(self):
+        sys.path.insert(0, HOOKS)
+        import question_state as qs
+
+        old_tempdir = tempfile.tempdir
+        tempfile.tempdir = self.tmp.name
+        try:
+            path = qs.state_path(self.cid)
+            lock = path + ".lock"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(lock, "w", encoding="utf-8") as f:
+                f.write("999999\n0\n")
+            fd, held = qs._lock(path)
+            try:
+                self.assertTrue(os.path.exists(held))
+                with open(held, encoding="utf-8") as f:
+                    token = f.read()
+                self.assertTrue(token.startswith(str(os.getpid())))
+            finally:
+                qs._unlock(fd, held)
+            self.assertFalse(os.path.exists(lock))
+
+            with open(lock, "w", encoding="utf-8") as f:
+                f.write("%s\n%s\n" % (os.getpid(), time.time()))
+            with self.assertRaises(OSError):
+                qs._lock(path)
+            self.assertTrue(os.path.exists(lock))
+            os.remove(lock)
+        finally:
+            tempfile.tempdir = old_tempdir
 
     def test_docs_heading_matches_the_setup_anchor(self):
         path = os.path.join(REPO, "docs", "cursor.md")

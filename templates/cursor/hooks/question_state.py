@@ -165,10 +165,21 @@ def _lock(path):
             if _lock_stale(lock):
                 seen = _lock_token(lock)
                 if seen is not None and _lock_token(lock) == seen and _lock_stale(lock):
+                    stale_name = lock + ".stale." + str(os.getpid())
                     try:
-                        os.remove(lock)
+                        os.rename(lock, stale_name)
                     except OSError:
-                        pass
+                        continue
+                    if _lock_token(stale_name) == seen:
+                        try:
+                            os.remove(stale_name)
+                        except OSError:
+                            pass
+                    else:
+                        try:
+                            os.rename(stale_name, lock)
+                        except OSError:
+                            pass
                 continue
             time.sleep(0.02)
     raise OSError("open-question state lock timed out")
