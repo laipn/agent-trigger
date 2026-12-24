@@ -1,7 +1,8 @@
-"""beforeSubmitPrompt hook: record each user question.
+"""beforeSubmitPrompt hook: record each user question as a tracked task.
 
-Cursor sends the prompt as JSON on stdin. This hook records user questions,
-reclassifies them, and can close a question when a worker report answers it.
+Cursor sends the prompt as JSON on stdin. This hook records each user
+question, or a chain of questions on the same point, as a tracked task.
+The tracked task is the record. There is no separate question list.
 It does not block the prompt and does not wait for an answer.
 """
 import json
@@ -30,14 +31,13 @@ def main():
         pending = bool(state.get("pending_miss"))
         asked = qs.questions_in(prompt)
         qs.reclassify(state, now)
-        outstanding = bool(qs.tracked_questions(state) or pending)
+        outstanding = bool(qs._task_items(state) or pending)
         current_generation = state.get("generation_id")
         seen = list(state.get("seen_generations") or [])
         if (
             generation_id
-            and current_generation
-            and generation_id != current_generation
             and generation_id in seen
+            and prompt == (state.get("last_prompt") or "")
         ):
             return
         if current_generation and generation_id and current_generation != generation_id:
@@ -52,26 +52,23 @@ def main():
             qs.note_open_questions(state, now)
             return
         state.pop("last_reply", None)
-        items = qs._question_items(state)
-        known = {item["text"]: item for item in items}
+        state["last_prompt"] = prompt
         if asked:
-            for question in asked:
-                if question not in known:
-                    items.append(qs.new_question(question, now))
-                    known[question] = items[-1]
-            state["questions"] = items
+            qs.record_asked(state, asked, now)
             state["question_due"] = True
+            if qs.unrecorded_questions(state):
+                state["pending_miss"] = True
         elif qs.is_worker_report(prompt):
-            qs.mark_reply(state, prompt)
+            qs.mark_reply(state, prompt, now)
             ids = qs.worker_ids_in(prompt)
             if ids:
-                qs.mark_worker_finished(state, ids[0], None)
+                qs.mark_worker_finished(state, ids[0], None, now)
             state["question_due"] = bool(qs.tracked_questions(state))
         elif outstanding:
-            state["questions"] = items
-            state["question_due"] = True
+            qs._save_tasks(state, qs._task_items(state))
+            state["question_due"] = bool(qs.tracked_questions(state))
         else:
-            state["questions"] = []
+            qs._save_tasks(state, qs._task_items(state))
             state["question_due"] = False
         qs.reclassify(state, now)
         qs.note_open_questions(state, now)

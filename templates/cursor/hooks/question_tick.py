@@ -1,10 +1,11 @@
 """Portable tick: reclassify recorded questions at least every 5 minutes.
 
 Cursor has no timer hook. Run this script at least every 5 minutes, and at
-least every hour for the open-question dump. It reclassifies each recorded
-question, reports unanswered questions, and dumps the open-question list
-every hour when that list is not identical to the previous dump. This check
-does not answer a question, start a worker, or wait.
+least every hour for the open-question dump. It reclassifies each tracked
+question task, reports unanswered questions, moves an answered task to Done
+after an hour with no follow-up, and dumps the open questions every hour
+when that list is not identical to the previous dump. This check does not
+answer a question, start a worker, or wait.
 
 Usage:
     python question_tick.py
@@ -29,7 +30,7 @@ def _tick_one(conversation_id, now):
     def decide(current):
         qs.reclassify(current, now)
         qs.note_open_questions(current, now)
-        missing = qs.open_questions(current)
+        missing = qs.missing_questions(current)
         followup = qs.followup_for(current, now, include_miss=bool(missing))
         if missing:
             current["pending_miss"] = True

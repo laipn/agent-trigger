@@ -46,8 +46,13 @@ def main():
             return
         qs.reclassify(current, now)
         qs.note_open_questions(current, now)
-        due = bool(current.get("question_due") or current.get("pending_miss") or qs.tracked_questions(current))
-        missing = qs.open_questions(current) if due else []
+        due = bool(
+            current.get("question_due")
+            or current.get("pending_miss")
+            or qs.tracked_questions(current)
+            or current.get("last_asked")
+        )
+        missing = qs.missing_questions(current) if due else []
         followup = qs.followup_for(current, now, include_miss=bool(missing))
         if missing:
             current["pending_miss"] = True
@@ -60,8 +65,7 @@ def main():
         if followup:
             current["_followup"] = followup
             return
-        if not qs.tracked_questions(current):
-            current["questions"] = []
+        if not qs._task_items(current):
             current["_delete"] = True
 
     try:

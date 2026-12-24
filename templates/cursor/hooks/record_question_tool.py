@@ -28,7 +28,7 @@ def main():
         if expected and generation_id and expected != generation_id:
             return
         qs.reclassify(state, now)
-        if state.get("questions") or state.get("question_due"):
+        if state.get("tasks") or state.get("questions") or state.get("question_due"):
             qs.mark_fork(state, event, now)
         qs.note_open_questions(state, now)
 
