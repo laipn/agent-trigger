@@ -18,7 +18,6 @@ MISS_MESSAGE = (
     "ending the turn."
 )
 DUMP_PREFIX = "Open questions:"
-LIST_FILE_NAME = os.path.join(".cursor", "open-questions.md")
 STATUS_UNANSWERED = "unanswered"
 STATUS_BEING_ANSWERED = "being_answered"
 STATUS_ANSWERED = "answered"
@@ -86,13 +85,6 @@ def check_interval_s():
         except ValueError:
             pass
     return CHECK_INTERVAL_S
-
-
-def list_file_path():
-    override = os.environ.get("OPEN_QUESTION_LIST_PATH")
-    if override:
-        return override
-    return os.path.join(os.getcwd(), LIST_FILE_NAME)
 
 
 def dump_interval_s():
@@ -655,37 +647,8 @@ def list_markdown(state):
     return "\n".join(lines)
 
 
-def write_list_file(state):
-    path = list_file_path()
-    folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    text = list_markdown(state)
-    previous = None
-    if os.path.exists(path) and not os.path.islink(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                previous = f.read()
-        except OSError:
-            previous = None
-    if previous == text:
-        return path
-    tmp = path + "." + str(os.getpid()) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
-    return path
-
-
 def dump_message(state):
-    write_list_file(state)
-    path = list_file_path()
-    try:
-        with open(path, encoding="utf-8") as f:
-            body = f.read().strip()
-    except OSError:
-        body = list_markdown(state).strip()
-    return DUMP_PREFIX + "\n" + body
+    return DUMP_PREFIX + "\n" + list_markdown(state).strip()
 
 
 def mark_dumped(state, now=None):
@@ -700,7 +663,6 @@ def note_open_questions(state, now=None):
         state["dump_started_at"] = stamp
     if not listed_open_questions(state):
         state.pop("dump_started_at", None)
-    write_list_file(state)
 
 
 def followup_for(state, now=None, include_miss=True):
