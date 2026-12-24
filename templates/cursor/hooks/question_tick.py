@@ -30,7 +30,7 @@ def _tick_one(conversation_id, now):
     def decide(current):
         qs.reclassify(current, now)
         qs.note_open_questions(current, now)
-        missing = qs.open_questions(current)
+        missing = qs.missing_questions(current)
         followup = qs.followup_for(current, now, include_miss=bool(missing))
         if missing:
             current["pending_miss"] = True

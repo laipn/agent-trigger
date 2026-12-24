@@ -282,13 +282,13 @@ Goal: make each user question, or a chain of questions on the same point, a trac
 
 On every turn, and at least every 5 minutes, mark each recorded question as being answered, answered, or unanswered. A STATUS line that only says the check is underway does not count as answered. If it is unanswered, fork a worker whose job is that answer.
 
-When a question looks answered, keep its task open for an hour. If there is no follow-up, move it to Done. If Loom asks about an old question, un-Done that same task.
+When a question looks answered, keep its task open for an hour. Move it to Done only if the task still has no follow-up. If Loom asks about an old question, un-Done that same task.
 
-Dump the open questions every hour unless the same questions were already dumped. Do not block the turn waiting for that answer. The check does not answer the question or start a worker.
+Dump the open questions every hour unless the same questions were already dumped. Report a miss when a user question has no corresponding tracked task. Do not block the turn waiting for that answer. The check does not answer the question or start a worker.
 
 | ID | Event | Condition | Action | Enforcement |
 | --- | --- | --- | --- | --- |
-| open-question | User message, agent finishes, or 5-minute tick | A user question is recorded | Make each user question, or a chain of questions on the same point, a tracked task. Keep the tracked task as the record. Mark the question being answered, answered, or unanswered. When a question looks answered, keep its task open for an hour. If there is no follow-up, move it to Done. If Loom asks about an old question, un-Done that same task. If it is unanswered, fork a worker whose job is that answer. Dump the open questions every hour unless the same questions were already dumped | tool hook |
+| open-question | User message, agent finishes, or 5-minute tick | A user question is recorded | Make each user question, or a chain of questions on the same point, a tracked task. Keep the tracked task as the record. Mark the question being answered, answered, or unanswered. When a question looks answered, keep its task open for an hour. Move it to Done only if the task still has no follow-up. If Loom asks about an old question, un-Done that same task. If it is unanswered, fork a worker whose job is that answer. Report a miss when a user question has no corresponding tracked task. Dump the open questions every hour unless the same questions were already dumped | tool hook |
 
 1. **Always-on rule.** Copy [templates/cursor/rules/open-question.mdc](../templates/cursor/rules/open-question.mdc) to `.cursor/rules/open-question.mdc`. Its `alwaysApply` keeps the open-question rule in context every session. This part is best effort.
 
@@ -305,8 +305,9 @@ Dump the open questions every hour unless the same questions were already dumped
    - On every turn, and at least every 5 minutes, mark each recorded question as being answered, answered, or unanswered.
    - A STATUS line that only says the check is underway does not count as answered.
    - If a question is unanswered, fork a worker whose job is that answer.
-   - When a question looks answered, keep its task open for an hour. If there is no follow-up, move it to Done.
+   - When a question looks answered, keep its task open for an hour. Move it to Done only if the task still has no follow-up.
    - If Loom asks about an old question, un-Done that same task.
+   - Report a miss when a user question has no corresponding tracked task.
    - Dump the open questions every hour unless the same questions were already dumped.
    - Do not block the turn waiting for that answer.
    - When a `stop` hook or the 5-minute tick reports an open-question miss, fork a worker whose job is that unanswered question before you stop.
@@ -339,7 +340,7 @@ Dump the open questions every hour unless the same questions were already dumped
 
 3. **On each user prompt.** `fire_question.py` records each user question, or a chain of questions on the same point, as a tracked task. The tracked task is the record, with no separate question list. If Loom asks about an old question, the same task is un-Done.
 4. **After a tool call.** `record_question_tool.py` marks a question as being answered only when a new `Task`, `CreateAgent`, or `CreateGoal` is forked whose job is that answer. `SendToAgent` to an existing worker does not count. A `Task` resume does not count.
-5. **After the reply.** `record_question_reply.py` saves the assistant text. A reply that actually answers marks the task answered and keeps it open for an hour. A `STATUS` or `PLAN` line that only says the check is underway does not count as answered.
+5. **After the reply.** `record_question_reply.py` saves the assistant text. A reply that covers every question in the task marks the task answered and keeps it open for an hour. A `STATUS` or `PLAN` line that only says the check is underway does not count as answered.
 6. **When a forked worker finishes.** `record_question_subagent.py` marks the task answered if the worker report answers it, and keeps that task open for an hour. If the worker finished without that answer, the question is unanswered.
 7. **When the agent stops.** `question_stop.py` runs only when `status` is `"completed"`. It reclassifies each recorded question. If a question is unanswered, it returns this `followup_message`:
 
@@ -354,7 +355,7 @@ Limits of this setup:
 - The scripted check treats a prompt with a question mark, a question word, or `Loom asks` as a question. A question worded as a statement is not caught.
 - A worker report is not treated as a user question.
 - Cursor has no timer hook. The 5-minute reclassify, the one-hour Done move, and the hourly dump need `question_tick.py` on a scheduler.
-- The scripted check groups questions that share a content word as one chain on the same point.
+- The scripted check groups questions as one chain only when they share enough content words to ask the same point.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn or the next tick.
 

@@ -403,13 +403,19 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertNotIn("questions", state)
         tasks = state.get("tasks") or []
         self.assertEqual(len(tasks), 1)
-        self.assertEqual(len(tasks[0].get("chain") or []), 2)
+        chain = tasks[0].get("chain") or []
+        self.assertEqual(len(chain), 2)
+        self.assertIn("Are you outperforming the body-tracking at finding faces?", chain)
+        self.assertIn("Did face finding beat body tracking?", chain)
 
     def test_unrelated_questions_are_separate_tasks(self):
         self.prompt("What failed? How many warnings remain?")
         state, _qs = self.load_state()
         tasks = state.get("tasks") or []
         self.assertEqual(len(tasks), 2)
+        texts = [item.get("text") for item in tasks]
+        self.assertIn("What failed?", texts)
+        self.assertIn("How many warnings remain?", texts)
 
     def test_answered_task_moves_to_done_after_an_hour(self):
         self.env["OPEN_QUESTION_DONE_S"] = "1"
@@ -437,6 +443,7 @@ class OpenQuestionCheck(unittest.TestCase):
         tasks = state.get("tasks") or []
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["status"], "unanswered")
+        self.assertIn(QUESTION, tasks[0].get("chain") or [tasks[0]["text"]])
         data = json.loads(self.stop())
         self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
 
@@ -458,8 +465,101 @@ class OpenQuestionCheck(unittest.TestCase):
         tasks = state.get("tasks") or []
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["status"], "unanswered")
+        self.assertIn(QUESTION, tasks[0].get("chain") or [tasks[0]["text"]])
         data = json.loads(self.stop())
         self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_partial_chain_answer_leaves_the_task_open(self):
+        self.prompt(
+            "Are you outperforming the body-tracking at finding faces? "
+            "Did face finding beat body tracking?"
+        )
+        self.reply("ANSWER: Face finding used the same boxes.")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        state, _qs = self.load_state()
+        self.assertEqual((state.get("tasks") or [])[0]["status"], "unanswered")
+
+    def test_shared_word_does_not_group_distinct_questions(self):
+        self.prompt("What failed in the overlay check? How many overlay warnings remain?")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 2)
+
+    def test_unrecorded_question_is_a_miss(self):
+        self.prompt(QUESTION)
+        state, _qs = self.load_state()
+        state["tasks"] = []
+        state["last_asked"] = [QUESTION]
+        self.save_state(state)
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn(QUESTION, data["followup_message"])
+
+    def test_redelivered_prompt_does_not_reopen_an_answered_task(self):
+        self.prompt(QUESTION, generation_id="gen-1")
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        self.prompt(QUESTION, generation_id="gen-1")
+        state, _qs = self.load_state()
+        self.assertEqual((state.get("tasks") or [])[0]["status"], "answered")
+        self.assertEqual(self.stop(), "")
+
+    def test_legacy_questions_merge_into_tasks(self):
+        self.prompt(QUESTION)
+        state, qs = self.load_state()
+        state["questions"] = ["How many warnings remain?"]
+        self.save_state(state)
+        self.prompt("Continue the rebuild.")
+        state, _qs = self.load_state()
+        texts = []
+        for item in state.get("tasks") or []:
+            texts.extend(item.get("chain") or [item.get("text")])
+        self.assertTrue(any(QUESTION in (text or "") for text in texts))
+        self.assertTrue(any("How many warnings remain?" in (text or "") for text in texts))
+        self.assertNotIn("questions", state)
+
+    def test_duplicate_matching_tasks_are_merged(self):
+        self.prompt(QUESTION)
+        state, _qs = self.load_state()
+        first = dict((state.get("tasks") or [])[0])
+        second = dict(first)
+        second["text"] = QUESTION
+        second["chain"] = [QUESTION]
+        state["tasks"] = [first, second]
+        self.save_state(state)
+        self.prompt(QUESTION, generation_id="gen-2")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertIn(QUESTION, tasks[0].get("chain") or [tasks[0]["text"]])
+
+    def test_bridging_question_merges_matching_groups(self):
+        sys.path.insert(0, HOOKS)
+        import question_state as qs
+
+        groups = qs.group_same_point([
+            "alpha bravo charlie delta?",
+            "echo foxtrot golf hotel?",
+            "alpha bravo echo foxtrot?",
+        ])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]), 3)
+
+    def test_nonfinite_done_interval_uses_the_default(self):
+        sys.path.insert(0, HOOKS)
+        import question_state as qs
+
+        self.env["OPEN_QUESTION_DONE_S"] = "nan"
+        old = os.environ.get("OPEN_QUESTION_DONE_S")
+        os.environ["OPEN_QUESTION_DONE_S"] = "nan"
+        try:
+            self.assertEqual(qs.done_interval_s(), 3600.0)
+        finally:
+            if old is None:
+                os.environ.pop("OPEN_QUESTION_DONE_S", None)
+            else:
+                os.environ["OPEN_QUESTION_DONE_S"] = old
 
 
 if __name__ == "__main__":

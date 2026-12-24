@@ -36,9 +36,8 @@ def main():
         seen = list(state.get("seen_generations") or [])
         if (
             generation_id
-            and current_generation
-            and generation_id != current_generation
             and generation_id in seen
+            and prompt == (state.get("last_prompt") or "")
         ):
             return
         if current_generation and generation_id and current_generation != generation_id:
@@ -53,9 +52,12 @@ def main():
             qs.note_open_questions(state, now)
             return
         state.pop("last_reply", None)
+        state["last_prompt"] = prompt
         if asked:
             qs.record_asked(state, asked, now)
             state["question_due"] = True
+            if qs.unrecorded_questions(state):
+                state["pending_miss"] = True
         elif qs.is_worker_report(prompt):
             qs.mark_reply(state, prompt, now)
             ids = qs.worker_ids_in(prompt)

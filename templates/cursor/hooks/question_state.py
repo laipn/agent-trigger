@@ -5,6 +5,7 @@ tick read it. Nothing here answers a question or starts a worker.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -79,34 +80,28 @@ class StateError(Exception):
     """Existing conversation state could not be read."""
 
 
-def check_interval_s():
-    raw = os.environ.get("OPEN_QUESTION_CHECK_S")
+def _interval_s(name, default):
+    raw = os.environ.get(name)
     if raw:
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
-            pass
-    return CHECK_INTERVAL_S
+            return default
+        if math.isfinite(value) and value > 0:
+            return value
+    return default
+
+
+def check_interval_s():
+    return _interval_s("OPEN_QUESTION_CHECK_S", CHECK_INTERVAL_S)
 
 
 def dump_interval_s():
-    raw = os.environ.get("OPEN_QUESTION_DUMP_S")
-    if raw:
-        try:
-            return float(raw)
-        except ValueError:
-            pass
-    return DUMP_INTERVAL_S
+    return _interval_s("OPEN_QUESTION_DUMP_S", DUMP_INTERVAL_S)
 
 
 def done_interval_s():
-    raw = os.environ.get("OPEN_QUESTION_DONE_S")
-    if raw:
-        try:
-            return float(raw)
-        except ValueError:
-            pass
-    return DONE_INTERVAL_S
+    return _interval_s("OPEN_QUESTION_DONE_S", DONE_INTERVAL_S)
 
 
 def _owner_tag():
@@ -369,13 +364,9 @@ def _chain_of(raw, text):
     return chain
 
 
-def _task_items(state):
+def _parse_task_list(raw_items, now):
     items = []
-    now = time.time()
-    raw_items = state.get("tasks")
-    if raw_items is None:
-        raw_items = state.get("questions") or []
-    for raw in raw_items:
+    for raw in raw_items or []:
         if isinstance(raw, dict):
             text = raw.get("text") or ""
             items.append({
@@ -388,6 +379,7 @@ def _task_items(state):
                 "worker_id": (raw.get("worker_id") or "") or None,
                 "answered_at": raw.get("answered_at"),
                 "done_at": raw.get("done_at"),
+                "followup_at": raw.get("followup_at"),
             })
         elif raw:
             text = str(raw)
@@ -401,7 +393,29 @@ def _task_items(state):
                 "worker_id": None,
                 "answered_at": None,
                 "done_at": None,
+                "followup_at": None,
             })
+    return items
+
+
+def _task_items(state):
+    now = time.time()
+    if state.get("tasks") is None:
+        return _parse_task_list(state.get("questions") or [], now)
+    items = _parse_task_list(state.get("tasks") or [], now)
+    for leftover in _parse_task_list(state.get("questions") or [], now):
+        text = leftover.get("text")
+        if not text:
+            continue
+        match = find_task(items, text)
+        if match:
+            chain = list(match.get("chain") or [])
+            if text not in chain:
+                chain.append(text)
+                match["chain"] = chain
+                match["text"] = " ".join(chain)
+        else:
+            items.append(leftover)
     return items
 
 
@@ -549,6 +563,20 @@ def reply_covers(question, reply, open_count):
     return False
 
 
+def _token_overlap(left, right):
+    used = set()
+    count = 0
+    for a in left:
+        for b in right:
+            if b in used:
+                continue
+            if a == b or a.startswith(b) or b.startswith(a):
+                used.add(b)
+                count += 1
+                break
+    return count
+
+
 def same_point(left, right):
     if (left or "").strip().lower() == (right or "").strip().lower():
         return True
@@ -556,23 +584,35 @@ def same_point(left, right):
     rtok = _tokens(right)
     if not ltok or not rtok:
         return False
-    for a in ltok:
-        for b in rtok:
-            if a == b or a.startswith(b) or b.startswith(a):
-                return True
-    return False
+    overlap = _token_overlap(ltok, rtok)
+    smaller = min(len(ltok), len(rtok))
+    if smaller <= 1:
+        return overlap >= 1
+    return (
+        overlap >= 2
+        and overlap * 2 >= len(ltok)
+        and overlap * 2 >= len(rtok)
+    )
 
 
 def group_same_point(questions):
     groups = []
     for question in questions:
-        placed = False
+        matched = []
+        rest = []
         for group in groups:
             if any(same_point(question, other) for other in group):
-                group.append(question)
-                placed = True
-                break
-        if not placed:
+                matched.append(group)
+            else:
+                rest.append(group)
+        if matched:
+            merged = []
+            for group in matched:
+                merged.extend(group)
+            merged.append(question)
+            rest.append(merged)
+            groups = rest
+        else:
             groups.append([question])
     return groups
 
@@ -591,18 +631,37 @@ def find_task(items, question):
     return None
 
 
+def _reply_covers_question(question, reply):
+    qtok = _tokens(question)
+    rtok = _tokens(reply)
+    if not qtok or not rtok:
+        return False
+    overlap = _token_overlap(qtok, rtok)
+    if len(qtok) <= 1:
+        return overlap >= 1
+    return overlap >= 2 and overlap * 2 >= len(qtok)
+
+
 def task_reply_covers(task, reply, open_count):
-    texts = list(task.get("chain") or [])
-    if task.get("text") and task["text"] not in texts:
-        texts.append(task["text"])
-    return any(reply_covers(text, reply, open_count) for text in texts if text)
+    texts = [text for text in (task.get("chain") or []) if text]
+    if not texts and task.get("text"):
+        texts = [task["text"]]
+    if not texts:
+        return False
+    if len(texts) == 1:
+        return reply_covers(texts[0], reply, open_count)
+    if not reply_answers(reply):
+        return False
+    return all(_reply_covers_question(text, reply) for text in texts)
 
 
 def task_fork_covers(task, event):
-    texts = list(task.get("chain") or [])
-    if task.get("text") and task["text"] not in texts:
-        texts.append(task["text"])
-    return any(fork_covers(text, event) for text in texts if text)
+    texts = [text for text in (task.get("chain") or []) if text]
+    if not texts and task.get("text"):
+        texts = [task["text"]]
+    if not texts:
+        return False
+    return all(fork_covers(text, event) for text in texts)
 
 
 def active_tasks(state):
@@ -641,6 +700,7 @@ def new_task(chain, now=None):
         "worker_id": None,
         "answered_at": None,
         "done_at": None,
+        "followup_at": None,
     }
 
 
@@ -656,25 +716,51 @@ def reopen_task(item, now=None):
     item["worker_id"] = None
     item["forked_at"] = None
     item["checked_at"] = stamp
+    item["followup_at"] = stamp
     return item
+
+
+def find_all_tasks(items, question):
+    return [
+        item for item in items
+        if item.get("text") and task_covers(item, question)
+    ]
+
+
+def merge_tasks(primary, extra):
+    chain = list(primary.get("chain") or [])
+    for text in extra.get("chain") or []:
+        if text and text not in chain:
+            chain.append(text)
+    if extra.get("text") and extra["text"] not in chain:
+        chain.append(extra["text"])
+    primary["chain"] = chain
+    primary["text"] = " ".join(chain)
+    return primary
 
 
 def record_asked(state, asked, now=None):
     stamp = time.time() if now is None else now
     items = _task_items(state)
+    state["last_asked"] = list(asked)
     for group in group_same_point(asked):
-        match = None
+        matches = []
         for question in group:
-            match = find_task(items, question)
-            if match:
-                break
-        if match:
+            for item in find_all_tasks(items, question):
+                if all(item is not other for other in matches):
+                    matches.append(item)
+        if matches:
+            match = matches[0]
+            for extra in matches[1:]:
+                merge_tasks(match, extra)
+                items.remove(extra)
             chain = list(match.get("chain") or [])
             for question in group:
                 if question not in chain:
                     chain.append(question)
             match["chain"] = chain
             match["text"] = " ".join(chain)
+            match["followup_at"] = stamp
             if match["status"] in {STATUS_ANSWERED, STATUS_DONE}:
                 reopen_task(match, stamp)
             else:
@@ -682,6 +768,24 @@ def record_asked(state, asked, now=None):
         else:
             items.append(new_task(group, stamp))
     return _save_tasks(state, items)
+
+
+def unrecorded_questions(state):
+    asked = state.get("last_asked") or []
+    items = _task_items(state)
+    missing = []
+    for question in asked:
+        if question and not find_task(items, question) and question not in missing:
+            missing.append(question)
+    return missing
+
+
+def missing_questions(state):
+    missing = list(open_questions(state))
+    for question in unrecorded_questions(state):
+        if question not in missing:
+            missing.append(question)
+    return missing
 
 
 def mark_reply(state, reply, now=None):
@@ -748,7 +852,15 @@ def reclassify(state, now=None):
                 answered_at = float(answered_at)
             except (TypeError, ValueError):
                 answered_at = stamp
-            if stamp - answered_at >= done_after:
+            followup_at = item.get("followup_at")
+            try:
+                followup_at = float(followup_at) if followup_at is not None else None
+            except (TypeError, ValueError):
+                followup_at = None
+            if followup_at is not None and followup_at > answered_at:
+                reopen_task(item, stamp)
+                continue
+            if item["status"] == STATUS_ANSWERED and stamp - answered_at >= done_after:
                 item["status"] = STATUS_DONE
                 item["done_at"] = stamp
             item["checked_at"] = stamp
@@ -828,7 +940,7 @@ def note_open_questions(state, now=None):
 def followup_for(state, now=None, include_miss=True):
     stamp = time.time() if now is None else now
     parts = []
-    unanswered = open_questions(state)
+    unanswered = missing_questions(state)
     if include_miss and unanswered:
         parts.append(MISS_MESSAGE)
         for question in unanswered:
