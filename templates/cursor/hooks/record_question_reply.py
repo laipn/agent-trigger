@@ -1,11 +1,13 @@
-"""afterAgentResponse recorder: save whether the reply answered the open question.
+"""afterAgentResponse recorder: save whether the reply actually answered.
 
-A PLAN-only running notice does not count as an answer. Assigning a worker
-is recorded separately. This hook does not rewrite the reply.
+A STATUS or PLAN line that only says the check is underway does not count
+as an answer. Forking a worker is recorded separately. This hook does not
+rewrite the reply.
 """
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import question_state as qs  # noqa: E402
@@ -19,13 +21,16 @@ def main():
     conversation_id = event.get("conversation_id")
     generation_id = event.get("generation_id")
     reply = event.get("text") or ""
+    now = time.time()
 
     def mutate(state):
         expected = state.get("generation_id")
         if expected and generation_id and expected != generation_id:
             return
         state["last_reply"] = reply
+        qs.reclassify(state, now)
         qs.mark_reply(state, reply)
+        qs.note_open_questions(state, now)
 
     try:
         qs.update_state(conversation_id, mutate)

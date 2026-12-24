@@ -48,7 +48,7 @@ Because `beforeSubmitPrompt` cannot add context, a per-turn check in Cursor is b
 
 Example: [templates/cursor-hooks.json](../templates/cursor-hooks.json).
 
-For Cursor rules, the enforcement level of each trigger, a worked example with an `afterFileEdit` hook and a `stop` hook, a stop check for a new task while work is running, a stop check for reply prefixes, a stop check for a coordinator next step, and a stop check for an open question, see [cursor.md](cursor.md).
+For Cursor rules, the enforcement level of each trigger, a worked example with an `afterFileEdit` hook and a `stop` hook, a stop check for a new task while work is running, a stop check for reply prefixes, a stop check for a coordinator next step, and a stop check for an open question with a 5-minute tick and an hourly dump, see [cursor.md](cursor.md).
 
 ## Codex
 

@@ -1,7 +1,7 @@
-"""Shared state for the open-question recorders and stop check.
+"""Shared state for the open-question recorders, tick, and stop check.
 
-The recorders write one JSON file per conversation. The stop check reads it.
-Nothing here answers a question or starts a worker.
+The recorders write one JSON file per conversation. The stop check and the
+tick read it. Nothing here answers a question or starts a worker.
 """
 import hashlib
 import json
@@ -12,11 +12,18 @@ import time
 
 MISS_PREFIX = "Open-question miss:"
 MISS_MESSAGE = (
-    "Open-question miss: Loom asked a question, and this turn ended without "
-    "answering it and without assigning a worker to answer it. Answer each open "
-    "question, or assign a worker to answer it, before you stop. Do not wait "
-    "for that answer before ending the turn."
+    "Open-question miss: a recorded user question is unanswered. Fork a worker "
+    "whose job is that answer. A STATUS line that only says the check is "
+    "underway does not count as answered. Do not wait for that answer before "
+    "ending the turn."
 )
+DUMP_PREFIX = "Open questions:"
+LIST_FILE_NAME = os.path.join(".cursor", "open-questions.md")
+STATUS_UNANSWERED = "unanswered"
+STATUS_BEING_ANSWERED = "being_answered"
+STATUS_ANSWERED = "answered"
+CHECK_INTERVAL_S = 300.0
+DUMP_INTERVAL_S = 3600.0
 
 QUESTION_START = re.compile(
     r"^(what|why|how|when|where|which|who|whom|whose|is|are|was|were|"
@@ -37,7 +44,8 @@ AGENT_ID = re.compile(
 )
 ANSWER_LINE = re.compile(r"(?m)^\s*ANSWER:")
 PREFIX_LINE = re.compile(
-    r"^(STATUS|PLAN|EDIT|NEED YOU|CLARIFICATION|WARNING|ANSWER|FOLLOW UP|DONE|SUMMARY):\s*",
+    r"^(STATUS|PLAN|EDIT|NEED YOU|CLARIFICATION|WARNING|ANSWER|FOLLOW UP|DONE|SUMMARY):\s*"
+    r"(?:\[[^\]]+\]\([^)]+\):\s*)?",
     re.IGNORECASE,
 )
 ACK_OR_PROMISE = re.compile(
@@ -45,14 +53,17 @@ ACK_OR_PROMISE = re.compile(
     r"i will|i'll|we will|we'll)\b",
     re.IGNORECASE,
 )
+UNDERWAY = re.compile(
+    r"^(checking|looking|comparing|reporting|trying|working)\b|"
+    r"\b(underway|still running|being checked|will report|will compare|"
+    r"check is underway|the check is underway|is answering|are answering|"
+    r"being answered|worker is answering|worker is grouping|is grouping)\b",
+    re.IGNORECASE,
+)
 URL = re.compile(r"https?://\S+", re.IGNORECASE)
-SEND_TOOLS = {
-    "sendtoagent",
-    "send_to_agent",
-    "sendtoagenttool",
-}
-LAUNCH_TOOLS = {
+FORK_TOOLS = {
     "task",
+    "createagent",
     "creategoal",
 }
 LOCK_STALE_S = 5.0
@@ -65,6 +76,33 @@ STOP_WORDS = {
 
 class StateError(Exception):
     """Existing conversation state could not be read."""
+
+
+def check_interval_s():
+    raw = os.environ.get("OPEN_QUESTION_CHECK_S")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return CHECK_INTERVAL_S
+
+
+def list_file_path():
+    override = os.environ.get("OPEN_QUESTION_LIST_PATH")
+    if override:
+        return override
+    return os.path.join(os.getcwd(), LIST_FILE_NAME)
+
+
+def dump_interval_s():
+    raw = os.environ.get("OPEN_QUESTION_DUMP_S")
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    return DUMP_INTERVAL_S
 
 
 def _owner_tag():
@@ -271,7 +309,7 @@ def delete_state(conversation_id, generation_id=None):
         current = state.get("generation_id")
         if generation_id and current and current != generation_id:
             return False
-        if state.get("questions") and open_questions(state):
+        if tracked_questions(state):
             return False
         try:
             os.remove(path)
@@ -284,7 +322,8 @@ def delete_state(conversation_id, generation_id=None):
 
 
 def is_followup_prompt(prompt):
-    return (prompt or "").lstrip().startswith(MISS_PREFIX)
+    text = (prompt or "").lstrip()
+    return text.startswith(MISS_PREFIX) or text.startswith(DUMP_PREFIX)
 
 
 def is_worker_report(prompt):
@@ -292,21 +331,44 @@ def is_worker_report(prompt):
     return bool(AGENT_ID.search(text) and WORKER_REPORT.search(text))
 
 
+def worker_ids_in(text):
+    return [match.group(0).lower() for match in AGENT_ID.finditer(text or "")]
+
+
+def _normalize_status(raw):
+    if isinstance(raw, dict):
+        status = raw.get("status")
+        if status in {STATUS_UNANSWERED, STATUS_BEING_ANSWERED, STATUS_ANSWERED}:
+            return status
+        if raw.get("answered"):
+            return STATUS_ANSWERED
+        if raw.get("assigned"):
+            return STATUS_BEING_ANSWERED
+    return STATUS_UNANSWERED
+
+
 def _question_items(state):
     items = []
+    now = time.time()
     for raw in state.get("questions") or []:
         if isinstance(raw, dict):
             text = raw.get("text") or ""
             items.append({
                 "text": text,
-                "answered": bool(raw.get("answered")),
-                "assigned": bool(raw.get("assigned")),
+                "status": _normalize_status(raw),
+                "asked_at": float(raw.get("asked_at") or now),
+                "checked_at": float(raw.get("checked_at") or now),
+                "forked_at": raw.get("forked_at"),
+                "worker_id": (raw.get("worker_id") or "") or None,
             })
         elif raw:
             items.append({
                 "text": str(raw),
-                "answered": bool(state.get("answered")),
-                "assigned": bool(state.get("assigned")),
+                "status": STATUS_UNANSWERED,
+                "asked_at": now,
+                "checked_at": now,
+                "forked_at": None,
+                "worker_id": None,
             })
     return items
 
@@ -336,22 +398,26 @@ def _reply_body(line):
     return PREFIX_LINE.sub("", line or "").strip()
 
 
+def _not_an_answer(body):
+    text = (body or "").strip()
+    if not text:
+        return True
+    if "still running" in text.lower():
+        return True
+    if ACK_OR_PROMISE.match(text):
+        return True
+    if UNDERWAY.search(text):
+        return True
+    return False
+
+
 def reply_answers(reply):
     text = reply or ""
-    if ANSWER_LINE.search(text):
-        return True
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return False
     bodies = [_reply_body(line) for line in lines]
-    if all(
-        (not body)
-        or "still running" in body.lower()
-        or ACK_OR_PROMISE.match(body)
-        for body in bodies
-    ):
-        return False
-    return True
+    return any(body and not _not_an_answer(body) for body in bodies)
 
 
 def tool_name(event):
@@ -376,14 +442,20 @@ def unwrap_tool(event):
     return name, payload
 
 
-def assigned_worker(event):
+def tool_output_text(event):
+    out = event.get("tool_output") or event.get("result") or event.get("output") or ""
+    if isinstance(out, dict):
+        return json.dumps(out)
+    return str(out)
+
+
+def is_fork(event):
     name, payload = unwrap_tool(event)
-    if name in SEND_TOOLS or name.endswith("sendtoagent"):
-        target = payload.get("agent_id") or payload.get("agentId") or payload.get("id")
-        return bool(target)
-    if name in LAUNCH_TOOLS:
-        return True
-    return False
+    if name not in FORK_TOOLS:
+        return False
+    if payload.get("resume") or payload.get("resume_agent_id") or payload.get("resumeAgentId"):
+        return False
+    return True
 
 
 def payload_text(event):
@@ -403,8 +475,8 @@ def _tokens(text):
     }
 
 
-def assignment_covers(question, event):
-    if not assigned_worker(event):
+def fork_covers(question, event):
+    if not is_fork(event):
         return False
     text = payload_text(event)
     if not text.strip():
@@ -426,37 +498,246 @@ def assignment_covers(question, event):
 def reply_covers(question, reply, open_count):
     if not reply_answers(reply):
         return False
-    if ANSWER_LINE.search(reply or "") or open_count <= 1:
+    if ANSWER_LINE.search(reply or "") and open_count <= 1:
         return True
     qtok = _tokens(question)
-    return bool(qtok and (qtok & _tokens(reply)))
+    rtok = _tokens(reply)
+    if not qtok or not rtok:
+        return False
+    for q in qtok:
+        for t in rtok:
+            if q == t or q.startswith(t) or t.startswith(q):
+                return True
+    return False
+
+
+def tracked_questions(state):
+    return [
+        item for item in _question_items(state)
+        if item["text"] and item["status"] != STATUS_ANSWERED
+    ]
 
 
 def open_questions(state):
     return [
         item["text"]
-        for item in _question_items(state)
-        if item["text"] and not item["answered"] and not item["assigned"]
+        for item in tracked_questions(state)
+        if item["status"] == STATUS_UNANSWERED
     ]
+
+
+def listed_open_questions(state):
+    return [item["text"] for item in tracked_questions(state)]
+
+
+def new_question(text, now=None):
+    stamp = time.time() if now is None else now
+    return {
+        "text": text,
+        "status": STATUS_UNANSWERED,
+        "asked_at": stamp,
+        "checked_at": stamp,
+        "forked_at": None,
+        "worker_id": None,
+    }
+
+
+def drop_answered(state):
+    items = [
+        item for item in _question_items(state)
+        if item["text"] and item["status"] != STATUS_ANSWERED
+    ]
+    state["questions"] = items
+    return items
 
 
 def mark_reply(state, reply):
     items = _question_items(state)
-    open_count = sum(1 for item in items if not item["answered"] and not item["assigned"])
+    open_count = sum(1 for item in items if item["status"] != STATUS_ANSWERED)
     for item in items:
-        if not item["answered"] and not item["assigned"] and reply_covers(item["text"], reply, open_count):
-            item["answered"] = True
+        if item["status"] != STATUS_ANSWERED and reply_covers(item["text"], reply, open_count):
+            item["status"] = STATUS_ANSWERED
     state["questions"] = items
-    state["answered"] = bool(items) and all(item["answered"] or item["assigned"] for item in items)
+    drop_answered(state)
 
 
-def mark_assignment(state, event):
+def mark_fork(state, event, now=None):
+    stamp = time.time() if now is None else now
+    items = _question_items(state)
+    worker_ids = worker_ids_in(tool_output_text(event))
+    worker_id = worker_ids[0] if worker_ids else None
+    for item in items:
+        if item["status"] == STATUS_UNANSWERED and fork_covers(item["text"], event):
+            item["status"] = STATUS_BEING_ANSWERED
+            item["forked_at"] = stamp
+            item["checked_at"] = stamp
+            if worker_id:
+                item["worker_id"] = worker_id
+    state["questions"] = items
+
+
+def mark_worker_finished(state, worker_id, report=None):
+    wid = (worker_id or "").lower()
+    if report:
+        mark_reply(state, report)
     items = _question_items(state)
     for item in items:
-        if not item["answered"] and not item["assigned"] and assignment_covers(item["text"], event):
-            item["assigned"] = True
+        if item["status"] != STATUS_BEING_ANSWERED:
+            continue
+        if wid and item.get("worker_id") and item["worker_id"].lower() != wid:
+            continue
+        item["status"] = STATUS_UNANSWERED
+        item["worker_id"] = None
+        item["forked_at"] = None
     state["questions"] = items
-    state["assigned"] = bool(items) and all(item["answered"] or item["assigned"] for item in items)
+    drop_answered(state)
+
+
+def reclassify(state, now=None):
+    stamp = time.time() if now is None else now
+    interval = check_interval_s()
+    items = _question_items(state)
+    for item in items:
+        if item["status"] == STATUS_ANSWERED:
+            continue
+        if item["status"] == STATUS_BEING_ANSWERED:
+            forked_at = item.get("forked_at")
+            if forked_at is None:
+                forked_at = item.get("checked_at") or stamp
+            try:
+                forked_at = float(forked_at)
+            except (TypeError, ValueError):
+                forked_at = stamp
+            if stamp - forked_at >= interval:
+                item["status"] = STATUS_UNANSWERED
+                item["worker_id"] = None
+                item["forked_at"] = None
+        item["checked_at"] = stamp
+    state["questions"] = items
+    drop_answered(state)
+    return state
+
+
+def dump_due(state, now=None):
+    stamp = time.time() if now is None else now
+    questions = listed_open_questions(state)
+    if not questions:
+        return False
+    last = state.get("last_dump_questions")
+    if last is not None and list(last) == list(questions):
+        return False
+    last_at = state.get("last_dump_at")
+    started = state.get("dump_started_at")
+    if last_at is None:
+        if started is None:
+            return False
+        try:
+            started = float(started)
+        except (TypeError, ValueError):
+            return False
+        return stamp - started >= dump_interval_s()
+    try:
+        last_at = float(last_at)
+    except (TypeError, ValueError):
+        return True
+    return stamp - last_at >= dump_interval_s()
+
+
+def list_markdown(state):
+    questions = listed_open_questions(state)
+    lines = ["# Open questions", ""]
+    if not questions:
+        lines.append("None.")
+    else:
+        for question in questions:
+            lines.append("- " + question)
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_list_file(state):
+    path = list_file_path()
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    text = list_markdown(state)
+    previous = None
+    if os.path.exists(path) and not os.path.islink(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                previous = f.read()
+        except OSError:
+            previous = None
+    if previous == text:
+        return path
+    tmp = path + "." + str(os.getpid()) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return path
+
+
+def dump_message(state):
+    write_list_file(state)
+    path = list_file_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            body = f.read().strip()
+    except OSError:
+        body = list_markdown(state).strip()
+    return DUMP_PREFIX + "\n" + body
+
+
+def mark_dumped(state, now=None):
+    stamp = time.time() if now is None else now
+    state["last_dump_at"] = stamp
+    state["last_dump_questions"] = listed_open_questions(state)
+
+
+def note_open_questions(state, now=None):
+    stamp = time.time() if now is None else now
+    if listed_open_questions(state) and state.get("dump_started_at") is None:
+        state["dump_started_at"] = stamp
+    if not listed_open_questions(state):
+        state.pop("dump_started_at", None)
+    write_list_file(state)
+
+
+def followup_for(state, now=None, include_miss=True):
+    stamp = time.time() if now is None else now
+    parts = []
+    unanswered = open_questions(state)
+    if include_miss and unanswered:
+        parts.append(MISS_MESSAGE)
+        for question in unanswered:
+            parts.append("- " + question)
+    if dump_due(state, stamp):
+        parts.append(dump_message(state))
+        mark_dumped(state, stamp)
+    if not parts:
+        return ""
+    return "\n".join(parts)
+
+
+def list_state_files():
+    folder = state_folder()
+    paths = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return paths
+    for name in names:
+        if name.endswith(".json") and not name.endswith(".tmp"):
+            paths.append(os.path.join(folder, name))
+    return paths
+
+
+def conversation_id_for_path(path):
+    try:
+        data = _read_state_file(path)
+    except StateError:
+        return None
+    return data.get("conversation_id")
 
 
 def save_failed(conversation_id=None):
