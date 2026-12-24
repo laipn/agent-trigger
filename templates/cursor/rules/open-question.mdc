@@ -1,0 +1,12 @@
+---
+description: Answer each Loom question or assign a worker before the turn ends
+alwaysApply: true
+---
+
+# Open question
+
+This rule is always in context. It is context for the agent, not enforcement: the hooks record the question, the answer, and any assigned worker, and the `stop` hook reports a miss.
+
+- Before you end a turn, answer each question Loom asked, or assign a worker to answer it.
+- Do not block the turn waiting for that answer. Assigning the worker is enough to end the turn.
+- When a `stop` hook reports an open-question miss, answer each open question or assign a worker to answer it before you stop.

@@ -1,8 +1,8 @@
 # Cursor rules and hooks
 
-Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc, for a new task while work is running, for reply prefixes, and for a coordinator next step after an unfinished worker report.
+Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc, for a new task while work is running, for reply prefixes, for a coordinator next step after an unfinished worker report, and for an open question.
 
-It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Four worked examples follow: edit checks for a rule doc, a stop check for a new task while work is running, a stop check for reply prefixes, and a stop check for a coordinator next step.
+It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Five worked examples follow: edit checks for a rule doc, a stop check for a new task while work is running, a stop check for reply prefixes, a stop check for a coordinator next step, and a stop check for an open question.
 
 ## Rules
 
@@ -273,6 +273,67 @@ Limits of this setup:
 - The scripted check treats a prompt or tool result with a worker chat id and report language as a worker report. A report that names no worker id is not caught.
 - A user-visible reply that names the next step is still a miss until `SendToAgent` or a `Task` resume is recorded.
 - A send to the target worker counts as the next step. The check does not judge whether the message text is a next step.
+- Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
+- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
+
+## Worked example: open question
+
+Goal: before the coordinator ends a turn, each question Loom asked must be answered, or a worker must already be assigned to answer it. Do not block the turn waiting for that answer. When the agent finishes without that answer or assignment, report a miss. The check does not answer the question or start a worker.
+
+| ID | Event | Condition | Action | Enforcement |
+| --- | --- | --- | --- | --- |
+| open-question | Agent finishes | Loom asked a question | Answer the question, or assign a worker to answer it, before the turn ends | tool hook |
+
+1. **Always-on rule.** Copy [templates/cursor/rules/open-question.mdc](../templates/cursor/rules/open-question.mdc) to `.cursor/rules/open-question.mdc`. Its `alwaysApply` keeps the open-question rule in context every session. This part is best effort.
+
+   ```markdown
+   ---
+   description: Answer each Loom question or assign a worker before the turn ends
+   alwaysApply: true
+   ---
+
+   # Open question
+
+   - Before you end a turn, answer each question Loom asked, or assign a worker to answer it.
+   - Do not block the turn waiting for that answer. Assigning the worker is enough to end the turn.
+   - When a `stop` hook reports an open-question miss, answer each open question or assign a worker to answer it before you stop.
+   ```
+
+2. **Hooks and recorders.** Copy [templates/cursor/open-question-hooks.json](../templates/cursor/open-question-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/question_state.py](../templates/cursor/hooks/question_state.py), [templates/cursor/hooks/fire_question.py](../templates/cursor/hooks/fire_question.py), [templates/cursor/hooks/record_question_tool.py](../templates/cursor/hooks/record_question_tool.py), [templates/cursor/hooks/record_question_reply.py](../templates/cursor/hooks/record_question_reply.py) and [templates/cursor/hooks/question_stop.py](../templates/cursor/hooks/question_stop.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these four events to it.
+
+   ```json
+   {
+     "version": 1,
+     "hooks": {
+       "beforeSubmitPrompt": [
+         { "command": "python .cursor/hooks/fire_question.py", "timeout": 10 }
+       ],
+       "postToolUse": [
+         { "command": "python .cursor/hooks/record_question_tool.py", "timeout": 10 }
+       ],
+       "afterAgentResponse": [
+         { "command": "python .cursor/hooks/record_question_reply.py", "timeout": 10 }
+       ],
+       "stop": [
+         { "command": "python .cursor/hooks/question_stop.py", "timeout": 10, "loop_limit": 3 }
+       ]
+     }
+   }
+   ```
+
+3. **On each user prompt.** `fire_question.py` records questions from the prompt. A worker report is not a Loom question. The hook returns `"continue": true` and does not answer the question.
+4. **After a tool call.** `record_question_tool.py` records a `Task` launch, or a `SendToAgent` call, as a worker assigned to answer the open question. A `CallDynamicTool` wrapper around `SendToAgent` counts the same way.
+5. **After the reply.** `record_question_reply.py` saves the assistant text. An `ANSWER:` line counts as an answer. A `PLAN:` line that only says work is still running does not.
+6. **When the agent stops.** `question_stop.py` runs only when `status` is `"completed"`. If a question is still open and no worker was assigned, it returns this `followup_message`:
+
+   > Open-question miss: Loom asked a question, and this turn ended without answering it and without assigning a worker to answer it. Answer each open question, or assign a worker to answer it, before you stop. Do not wait for that answer before ending the turn.
+
+   The agent then answers or assigns a worker. The check itself does not answer, start a worker, call a network API, or wait.
+
+Limits of this setup:
+
+- The scripted check treats a prompt with a question mark, a question word, or `Loom asks` as a question. A question worded as a statement is not caught.
+- A worker report is not treated as a Loom question.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
 
