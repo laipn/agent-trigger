@@ -27,18 +27,20 @@ def main():
         asked = qs.questions_in(prompt)
         outstanding = bool(qs.open_questions(state) or pending)
         current_generation = state.get("generation_id")
-        previous_generation = state.get("previous_generation_id")
+        seen = list(state.get("seen_generations") or [])
         if (
             generation_id
-            and previous_generation
-            and generation_id == previous_generation
             and current_generation
             and generation_id != current_generation
+            and generation_id in seen
         ):
             return
         if current_generation and generation_id and current_generation != generation_id:
             state["previous_generation_id"] = current_generation
         state["generation_id"] = generation_id
+        if generation_id and generation_id not in seen:
+            seen.append(generation_id)
+            state["seen_generations"] = seen[-20:]
         state["followup"] = followup or pending
         if followup:
             state["pending_miss"] = True

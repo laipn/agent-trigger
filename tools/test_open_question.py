@@ -162,6 +162,23 @@ class OpenQuestionCheck(unittest.TestCase):
         data = json.loads(self.stop())
         self.assertIn("Do not wait", data["followup_message"])
 
+    def test_acknowledgment_is_not_an_answer(self):
+        self.prompt(QUESTION)
+        self.reply("Yes. I'll group the remaining failures.")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_plan_line_with_the_answer_counts(self):
+        self.prompt(QUESTION)
+        self.reply("PLAN: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+
+    def test_one_answer_leaves_the_other_question_open(self):
+        self.prompt("What failed? How many warnings remain?")
+        self.reply("The overlay check failed.")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
     def test_url_query_is_not_a_question(self):
         self.prompt("See https://example.com/search?q=angel for the clip.")
         self.reply("PLAN: The check is still running.")

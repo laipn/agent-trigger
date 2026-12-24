@@ -36,6 +36,15 @@ AGENT_ID = re.compile(
     re.IGNORECASE,
 )
 ANSWER_LINE = re.compile(r"(?m)^\s*ANSWER:")
+PREFIX_LINE = re.compile(
+    r"^(STATUS|PLAN|EDIT|NEED YOU|CLARIFICATION|WARNING|ANSWER|FOLLOW UP|DONE|SUMMARY):\s*",
+    re.IGNORECASE,
+)
+ACK_OR_PROMISE = re.compile(
+    r"^(yes|ok|okay|sure|thanks|thank you|got it|will do|looking|checking|"
+    r"i will|i'll|we will|we'll)\b",
+    re.IGNORECASE,
+)
 URL = re.compile(r"https?://\S+", re.IGNORECASE)
 SEND_TOOLS = {
     "sendtoagent",
@@ -200,6 +209,8 @@ def _clear_fail_marker(conversation_id):
 
 def _write_fail_marker(conversation_id):
     path = fail_path(conversation_id)
+    if os.path.lexists(path) and os.path.islink(path):
+        return
     flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -310,6 +321,10 @@ def questions_in(prompt):
     return found
 
 
+def _reply_body(line):
+    return PREFIX_LINE.sub("", line or "").strip()
+
+
 def reply_answers(reply):
     text = reply or ""
     if ANSWER_LINE.search(text):
@@ -317,11 +332,15 @@ def reply_answers(reply):
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return False
-    running_only = all(
-        line.startswith("PLAN:") or "still running" in line.lower()
-        for line in lines
-    )
-    return not running_only
+    bodies = [_reply_body(line) for line in lines]
+    if all(
+        (not body)
+        or "still running" in body.lower()
+        or ACK_OR_PROMISE.match(body)
+        for body in bodies
+    ):
+        return False
+    return True
 
 
 def tool_name(event):
