@@ -143,6 +143,15 @@ class PrefixCheck(unittest.TestCase):
         data = json.loads(self.stop())
         self.assertIn("Rewrite the reply", data["followup_message"])
 
+    def test_same_line_prose_after_the_prefix_is_a_miss(self):
+        self.prompt("Change agent-ops to demand prefixes")
+        self.reply(
+            "ANSWER: [Prefix trigger](https://cursor.com/agents/bc-0f424236-f81d-50cb-900f-ac39ca6d639b): "
+            "The sentence starts on the prefix line."
+        )
+        data = json.loads(self.stop())
+        self.assertEqual(data["followup_message"], MISS)
+
     def test_placeholder_agent_link_is_a_miss(self):
         self.prompt("Change agent-ops to demand prefixes")
         self.reply("ANSWER: [Prefix trigger](https://cursor.com/agents/<id>):\nNope.")

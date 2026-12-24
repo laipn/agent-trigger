@@ -22,7 +22,7 @@ MISS_MESSAGE = (
 AGENT_ID = r"bc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 PREFIX_LINE = re.compile(
     r"^(STATUS|PLAN|EDIT|NEED YOU|CLARIFICATION|WARNING|ANSWER|FOLLOW UP|DONE|SUMMARY):"
-    r"\s*\[[^\]]+\]\(https://cursor\.com/agents/" + AGENT_ID + r"\):"
+    r"\s*\[[^\]]+\]\(https://cursor\.com/agents/" + AGENT_ID + r"\):\s*$"
 )
 
 

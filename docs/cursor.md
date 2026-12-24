@@ -177,7 +177,7 @@ Goal: before the agent replies to the user, fire the prefix event. When the agen
    # Reply prefixes
 
    - Before you reply to the user, fire the prefix event: lead the reply with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`.
-   - Use STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line.
+   - Use STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line, ending at the final colon. Start the sentence on the next line.
    - When a `stop` hook reports a reply prefix miss, rewrite the reply so it starts with a prefix line.
    ```
 
