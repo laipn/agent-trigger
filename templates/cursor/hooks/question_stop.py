@@ -60,8 +60,7 @@ def main():
         if followup:
             current["_followup"] = followup
             return
-        if not qs.tracked_questions(current):
-            current["questions"] = []
+        if not qs._task_items(current):
             current["_delete"] = True
 
     try:

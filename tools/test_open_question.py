@@ -43,6 +43,7 @@ class OpenQuestionCheck(unittest.TestCase):
         self.env["TMP"] = self.tmp.name
         self.env["OPEN_QUESTION_CHECK_S"] = "300"
         self.env["OPEN_QUESTION_DUMP_S"] = "3600"
+        self.env["OPEN_QUESTION_DONE_S"] = "3600"
         self.cid = "conv-open-question-1"
 
     def tearDown(self):
@@ -292,7 +293,7 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("PLAN: A worker is answering the remaining failures question.")
         self.assertEqual(self.stop(), "")
         state, _qs = self.load_state()
-        for item in state.get("questions") or []:
+        for item in state.get("tasks") or []:
             item["forked_at"] = time.time() - 5
             item["status"] = "being_answered"
         self.save_state(state)
@@ -377,7 +378,88 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertIn("templates/cursor/hooks/question_tick.py", text)
         self.assertIn("templates/cursor/rules/open-question.mdc", text)
         self.assertIn("every hour", text)
+        self.assertIn("tracked task", text)
+        self.assertIn("un-Done", text)
         self.assertNotIn(".cursor/open-questions.md", text)
+        self.assertNotIn("Remove it once a reply actually answers it", text)
+
+    def test_answered_question_stays_as_a_tracked_task(self):
+        self.prompt(QUESTION)
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        self.assertNotIn("questions", state)
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "answered")
+        self.assertIn(QUESTION, tasks[0]["text"])
+
+    def test_chain_on_the_same_point_is_one_task(self):
+        self.prompt(
+            "Are you outperforming the body-tracking at finding faces? "
+            "Did face finding beat body tracking?"
+        )
+        state, _qs = self.load_state()
+        self.assertNotIn("questions", state)
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(len(tasks[0].get("chain") or []), 2)
+
+    def test_unrelated_questions_are_separate_tasks(self):
+        self.prompt("What failed? How many warnings remain?")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 2)
+
+    def test_answered_task_moves_to_done_after_an_hour(self):
+        self.env["OPEN_QUESTION_DONE_S"] = "1"
+        self.prompt(QUESTION)
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        for item in state.get("tasks") or []:
+            item["answered_at"] = time.time() - 5
+            item["status"] = "answered"
+        self.save_state(state)
+        self.assertEqual(self.tick(), "")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "done")
+
+    def test_follow_up_keeps_an_answered_task_open(self):
+        self.env["OPEN_QUESTION_DONE_S"] = "1"
+        self.prompt(QUESTION)
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        self.prompt("What type of failures remain after those type fixes?")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "unanswered")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_loom_asking_about_an_old_question_undones_the_same_task(self):
+        self.env["OPEN_QUESTION_DONE_S"] = "1"
+        self.prompt(QUESTION)
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        for item in state.get("tasks") or []:
+            item["answered_at"] = time.time() - 5
+            item["status"] = "answered"
+        self.save_state(state)
+        self.tick()
+        state, _qs = self.load_state()
+        self.assertEqual((state.get("tasks") or [])[0]["status"], "done")
+        self.prompt("Loom asks: What type of failures and warnings remain after the type fixes?")
+        state, _qs = self.load_state()
+        tasks = state.get("tasks") or []
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["status"], "unanswered")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ def main():
             return
         state["last_reply"] = reply
         qs.reclassify(state, now)
-        qs.mark_reply(state, reply)
+        qs.mark_reply(state, reply, now)
         qs.note_open_questions(state, now)
 
     try:
