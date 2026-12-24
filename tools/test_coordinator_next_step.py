@@ -117,6 +117,41 @@ class NextStepCheck(unittest.TestCase):
         self.reply(NOTICE)
         self.assertEqual(self.stop(), "")
 
+    def test_calldynamictool_send_counts_as_the_next_step(self):
+        self.prompt(REPORT)
+        self.tool(
+            "CallDynamicTool",
+            {
+                "namespace": "cursor",
+                "toolName": "SendToAgent",
+                "arguments": {
+                    "agent_id": WORKER,
+                    "message": "Next step: Roleplay stream.",
+                },
+            },
+        )
+        self.reply(NOTICE)
+        self.assertEqual(self.stop(), "")
+
+    def test_message_naming_another_worker_does_not_count_as_sent(self):
+        other = "bc-0f424236-f81d-50cb-900f-ac39ca6d639b"
+        self.prompt(
+            "Worker %s reports: unfinished. Worker %s reports: unfinished."
+            % (WORKER, other)
+        )
+        self.tool(
+            "SendToAgent",
+            {
+                "agent_id": WORKER,
+                "message": "Next step. Also see worker %s." % other,
+            },
+        )
+        self.reply(NOTICE)
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn(other, data["followup_message"])
+        self.assertNotIn(WORKER, data["followup_message"].split("Unfinished workers:")[-1])
+
     def test_finished_report_does_not_require_a_next_step(self):
         self.prompt("Worker %s reports: DONE: the task is finished." % WORKER)
         self.reply("The worker finished.")

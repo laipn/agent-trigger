@@ -217,19 +217,29 @@ def tool_input(event):
     return data if isinstance(data, dict) else {}
 
 
-def sent_worker_ids(event):
+def unwrap_tool(event):
     name = tool_name(event)
     payload = tool_input(event)
+    if name in {"calldynamictool", "call_dynamic_tool"}:
+        inner = payload.get("toolName") or payload.get("tool_name") or ""
+        nested = payload.get("arguments") or payload.get("tool_input") or {}
+        if not isinstance(nested, dict):
+            nested = {}
+        return re.sub(r"[^a-z0-9_]", "", str(inner).lower()), nested
+    return name, payload
+
+
+def sent_worker_ids(event):
+    name, payload = unwrap_tool(event)
     ids = []
     if name in SEND_TOOLS or name.endswith("sendtoagent"):
         target = payload.get("agent_id") or payload.get("agentId") or payload.get("id")
         if target:
-            ids.extend(worker_ids(str(target)) or [str(target).lower()])
-        ids.extend(worker_ids(json.dumps(payload)))
+            ids.extend(worker_ids(str(target)))
     if name in LAUNCH_TOOLS:
         resume = payload.get("resume") or payload.get("agent_id") or payload.get("agentId")
         if resume:
-            ids.extend(worker_ids(str(resume)) or [str(resume).lower()])
+            ids.extend(worker_ids(str(resume)))
         output = event.get("tool_output") or event.get("result") or ""
         ids.extend(worker_ids(str(output)))
     cleaned = []
@@ -243,10 +253,9 @@ def sent_worker_ids(event):
 
 
 def launched_worker_ids(event):
-    name = tool_name(event)
+    name, payload = unwrap_tool(event)
     if name not in LAUNCH_TOOLS:
         return []
-    payload = tool_input(event)
     if payload.get("resume"):
         return []
     output = event.get("tool_output") or event.get("result") or ""

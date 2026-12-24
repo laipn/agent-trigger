@@ -33,9 +33,9 @@ def main():
                 unfinished.append(worker)
             if worker not in sent:
                 sent.append(worker)
-        name = ns.tool_name(event)
+        name, payload = ns.unwrap_tool(event)
         if name in ns.SEND_TOOLS or name.endswith("sendtoagent") or (
-            name in ns.LAUNCH_TOOLS and (ns.tool_input(event).get("resume"))
+            name in ns.LAUNCH_TOOLS and payload.get("resume")
         ):
             for worker in ns.sent_worker_ids(event):
                 if worker not in linked:

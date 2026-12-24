@@ -204,7 +204,7 @@ Goal: when a worker reports and its task is still unfinished, the coordinator se
    ```
 
 3. **On each user prompt.** `fire_next_step.py` records worker ids from a worker report. An unfinished report marks those workers as needing a next step. A finished report clears them. The hook returns `"continue": true` and does not send a next step.
-4. **After a tool call.** `record_next_step_tool.py` records a `SendToAgent` call, or a `Task` resume, as the next step sent to that worker. A new `Task` launch records the new worker and counts the kickoff as its first step.
+4. **After a tool call.** `record_next_step_tool.py` records a `SendToAgent` call, or a `Task` resume, as the next step sent to that worker. A `CallDynamicTool` wrapper around `SendToAgent` counts the same way. Only the target worker id counts. A new `Task` launch records the new worker and counts the kickoff as its first step.
 5. **After the reply.** `record_next_step_reply.py` saves the assistant text. A user-visible worker notice does not count as sending the next step.
 6. **When the agent stops.** `next_step_stop.py` runs only when `status` is `"completed"`. If a worker reported unfinished work and that worker was not sent a next step, it returns this `followup_message`:
 
