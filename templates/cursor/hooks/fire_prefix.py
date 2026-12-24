@@ -19,15 +19,23 @@ def main():
         return 0
     prompt = event.get("prompt") or ""
     conversation_id = event.get("conversation_id")
-    state = ps.load_state(conversation_id)
-    followup = ps.is_followup_prompt(prompt)
-    pending = bool(state.get("pending_miss"))
-    state["prompt"] = prompt
-    state["prefix_due"] = True
-    state["followup"] = followup or pending
-    state["pending_miss"] = followup or pending
-    state["generation_id"] = event.get("generation_id")
-    ps.save_state(conversation_id, state)
+    generation_id = event.get("generation_id")
+
+    def mutate(state):
+        followup = ps.is_followup_prompt(prompt)
+        pending = bool(state.get("pending_miss"))
+        state["prefix_due"] = True
+        state["followup"] = followup or pending
+        state["pending_miss"] = followup or pending
+        state["generation_id"] = generation_id
+        state.pop("last_reply", None)
+        state.pop("last_reply_generation", None)
+        state.pop("prompt", None)
+
+    try:
+        ps.update_state(conversation_id, mutate)
+    except Exception as exc:
+        sys.stderr.write("reply prefix fire failed: %s\n" % exc)
     print(json.dumps({"continue": True}))
     return 0
 

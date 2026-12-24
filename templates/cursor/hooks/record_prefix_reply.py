@@ -1,7 +1,7 @@
 """afterAgentResponse recorder: save the assistant reply for the prefix check.
 
-Cursor sends the reply text as JSON on stdin. This hook records it for the
-stop check. It does not rewrite the reply.
+Cursor sends the reply text as JSON on stdin. This hook records the first
+line for the stop check. It does not rewrite the reply.
 """
 import json
 import os
@@ -17,10 +17,20 @@ def main():
     except Exception:
         return 0
     conversation_id = event.get("conversation_id")
+    generation_id = event.get("generation_id")
     reply = event.get("text") or ""
-    state = ps.load_state(conversation_id)
-    state["last_reply"] = reply
-    ps.save_state(conversation_id, state)
+
+    def mutate(state):
+        expected = state.get("generation_id")
+        if expected and generation_id and expected != generation_id:
+            return
+        state["last_reply"] = ps.first_line(reply)
+        state["last_reply_generation"] = generation_id or expected
+
+    try:
+        ps.update_state(conversation_id, mutate)
+    except Exception as exc:
+        sys.stderr.write("reply prefix record failed: %s\n" % exc)
     return 0
 
 

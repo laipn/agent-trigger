@@ -143,6 +143,28 @@ class PrefixCheck(unittest.TestCase):
         data = json.loads(self.stop())
         self.assertIn("Rewrite the reply", data["followup_message"])
 
+    def test_placeholder_agent_link_is_a_miss(self):
+        self.prompt("Change agent-ops to demand prefixes")
+        self.reply("ANSWER: [Prefix trigger](https://cursor.com/agents/<id>):\nNope.")
+        data = json.loads(self.stop())
+        self.assertEqual(data["followup_message"], MISS)
+
+    def test_stale_generation_reply_is_a_miss(self):
+        self.prompt("Change agent-ops to demand prefixes")
+        code, out, err = run_hook(
+            "record_prefix_reply.py",
+            {
+                "conversation_id": self.cid,
+                "generation_id": "gen-old",
+                "text": PREFIXED,
+                "hook_event_name": "afterAgentResponse",
+            },
+            self.env,
+        )
+        self.assertEqual(code, 0, err)
+        data = json.loads(self.stop())
+        self.assertEqual(data["followup_message"], MISS)
+
     def test_docs_heading_matches_the_setup_anchor(self):
         path = os.path.join(REPO, "docs", "cursor.md")
         with open(path, encoding="utf-8") as f:

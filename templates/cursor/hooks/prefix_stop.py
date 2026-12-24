@@ -20,19 +20,36 @@ def main():
     if event.get("status") != "completed":
         return 0
     conversation_id = event.get("conversation_id")
+    generation_id = event.get("generation_id")
+    if ps.save_failed():
+        print(json.dumps({"followup_message": ps.MISS_MESSAGE}))
+        return 0
     state = ps.load_state(conversation_id)
     if not state:
         return 0
+    if state.get("last_reply") and not (state.get("prefix_due") or state.get("pending_miss")):
+        print(json.dumps({"followup_message": ps.MISS_MESSAGE}))
+        return 0
     if not (state.get("prefix_due") or state.get("pending_miss")):
         return 0
-    reply = state.get("last_reply") or ""
-    if ps.has_prefix(reply):
-        state["pending_miss"] = False
-        state["prefix_due"] = False
-        ps.save_state(conversation_id, state)
+    expected = state.get("generation_id")
+    recorded = state.get("last_reply_generation")
+    if expected and generation_id and expected != generation_id:
         return 0
-    state["pending_miss"] = True
-    ps.save_state(conversation_id, state)
+    if expected and recorded and expected != recorded:
+        reply = ""
+    else:
+        reply = state.get("last_reply") or ""
+    if ps.has_prefix(reply):
+        ps.delete_state(conversation_id)
+        return 0
+    def mutate(state):
+        state["pending_miss"] = True
+        state.pop("last_reply", None)
+    try:
+        ps.update_state(conversation_id, mutate)
+    except Exception as exc:
+        sys.stderr.write("reply prefix stop failed: %s\n" % exc)
     print(json.dumps({"followup_message": ps.MISS_MESSAGE}))
     return 0
 
