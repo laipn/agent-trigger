@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      { "command": "python .cursor/hooks/fire_prefix.py", "timeout": 10 }
+    ],
+    "afterAgentResponse": [
+      { "command": "python .cursor/hooks/record_prefix_reply.py", "timeout": 10 }
+    ],
+    "stop": [
+      { "command": "python .cursor/hooks/prefix_stop.py", "timeout": 10, "loop_limit": 3 }
+    ]
+  }
+}

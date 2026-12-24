@@ -1,8 +1,8 @@
 # Cursor rules and hooks
 
-Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc and for a new task while work is running.
+Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc, for a new task while work is running, and for reply prefixes.
 
-It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Two worked examples follow: edit checks for a rule doc, and a stop check for a new task while work is running.
+It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Three worked examples follow: edit checks for a rule doc, a stop check for a new task while work is running, and a stop check for reply prefixes.
 
 ## Rules
 
@@ -155,6 +155,62 @@ Limits of this setup:
 
 - The scripted check treats a `PLAN:` line as the sign that work was already running. A reply that leaves work running without that line is not caught.
 - Whether a prompt is a new task is a short exclusion list, not a full reading of the request. A status question that does not match the list can be reported, and a new task worded as a short acknowledgement is not.
+- Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
+- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
+
+## Worked example: reply prefixes
+
+Goal: before the agent replies to the user, fire the prefix event. When the agent finishes, if the user-visible reply has no prefix line, report a miss.
+
+| ID | Event | Condition | Action | Enforcement |
+| --- | --- | --- | --- | --- |
+| reply-prefix | User message | The agent is about to reply to the user | Lead the reply with a prefix line | tool hook |
+
+1. **Always-on rule.** Copy [templates/cursor/rules/reply-prefixes.mdc](../templates/cursor/rules/reply-prefixes.mdc) to `.cursor/rules/reply-prefixes.mdc`. Its `alwaysApply` keeps the prefix rule in context every session. This part is best effort.
+
+   ```markdown
+   ---
+   description: Reply prefixes on every user-visible reply
+   alwaysApply: true
+   ---
+
+   # Reply prefixes
+
+   - Before you reply to the user, fire the prefix event: lead the reply with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`.
+   - Use STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line.
+   - When a `stop` hook reports a reply prefix miss, rewrite the reply so it starts with a prefix line.
+   ```
+
+2. **Hooks and recorders.** Copy [templates/cursor/reply-prefix-hooks.json](../templates/cursor/reply-prefix-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/prefix_state.py](../templates/cursor/hooks/prefix_state.py), [templates/cursor/hooks/fire_prefix.py](../templates/cursor/hooks/fire_prefix.py), [templates/cursor/hooks/record_prefix_reply.py](../templates/cursor/hooks/record_prefix_reply.py) and [templates/cursor/hooks/prefix_stop.py](../templates/cursor/hooks/prefix_stop.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these three events to it.
+
+   ```json
+   {
+     "version": 1,
+     "hooks": {
+       "beforeSubmitPrompt": [
+         { "command": "python .cursor/hooks/fire_prefix.py", "timeout": 10 }
+       ],
+       "afterAgentResponse": [
+         { "command": "python .cursor/hooks/record_prefix_reply.py", "timeout": 10 }
+       ],
+       "stop": [
+         { "command": "python .cursor/hooks/prefix_stop.py", "timeout": 10, "loop_limit": 3 }
+       ]
+     }
+   }
+   ```
+
+3. **On each user prompt.** `fire_prefix.py` records that a user-visible reply is due. The hook returns `"continue": true` and does not rewrite the reply.
+4. **After the reply.** `record_prefix_reply.py` saves the assistant text.
+5. **When the agent stops.** `prefix_stop.py` runs only when `status` is `"completed"`. If a prefix was due and the reply does not start with a prefix line, it returns this `followup_message`:
+
+   > Reply prefix miss: the user-visible reply has no prefix line. Rewrite the reply so it starts with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`, using STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line.
+
+   The agent then rewrites the reply. The check itself does not rewrite the reply.
+
+Limits of this setup:
+
+- The scripted check looks at the first non-empty line of the reply. A prefix later in the reply does not count.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
 
