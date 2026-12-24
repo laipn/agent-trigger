@@ -10,6 +10,9 @@
     "afterAgentResponse": [
       { "command": "python .cursor/hooks/record_question_reply.py", "timeout": 10 }
     ],
+    "subagentStop": [
+      { "command": "python .cursor/hooks/record_question_subagent.py", "timeout": 10, "loop_limit": 3 }
+    ],
     "stop": [
       { "command": "python .cursor/hooks/question_stop.py", "timeout": 10, "loop_limit": 3 }
     ]

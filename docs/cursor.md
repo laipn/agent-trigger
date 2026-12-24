@@ -278,28 +278,33 @@ Limits of this setup:
 
 ## Worked example: open question
 
-Goal: before the coordinator ends a turn, each question Loom asked must be answered, or a worker must already be assigned to answer it. Do not block the turn waiting for that answer. When the agent finishes without that answer or assignment, report a miss. The check does not answer the question or start a worker.
+Goal: record each user question. On every turn, and at least every 5 minutes, mark it as being answered, answered, or unanswered. Remove it once a reply actually answers it. A STATUS line that only says the check is underway does not count as answered. If it is unanswered, fork a worker whose job is that answer. Dump the list of open questions every hour, as long as there was no previous dump with identical questions. Do not block the turn waiting for that answer. The check does not answer the question or start a worker.
 
 | ID | Event | Condition | Action | Enforcement |
 | --- | --- | --- | --- | --- |
-| open-question | Agent finishes | Loom asked a question | Answer the question, or assign a worker to answer it, before the turn ends | tool hook |
+| open-question | User message, agent finishes, or 5-minute tick | A user question is recorded | Mark the question being answered, answered, or unanswered. Remove it once a reply actually answers it. If it is unanswered, fork a worker whose job is that answer. Dump the list of open questions every hour, as long as there was no previous dump with identical questions | tool hook |
 
 1. **Always-on rule.** Copy [templates/cursor/rules/open-question.mdc](../templates/cursor/rules/open-question.mdc) to `.cursor/rules/open-question.mdc`. Its `alwaysApply` keeps the open-question rule in context every session. This part is best effort.
 
    ```markdown
    ---
-   description: Answer each Loom question or assign a worker before the turn ends
+   description: Record each user question, reclassify it, and fork a worker when it is unanswered
    alwaysApply: true
    ---
 
    # Open question
 
-   - Before you end a turn, answer each question Loom asked, or assign a worker to answer it.
-   - Do not block the turn waiting for that answer. Assigning the worker is enough to end the turn.
-   - When a `stop` hook reports an open-question miss, answer each open question or assign a worker to answer it before you stop.
+   - Record each user question.
+   - On every turn, and at least every 5 minutes, mark each recorded question as being answered, answered, or unanswered.
+   - Remove a question once a reply actually answers it.
+   - A STATUS line that only says the check is underway does not count as answered.
+   - If a question is unanswered, fork a worker whose job is that answer.
+   - Dump the list of open questions every hour, as long as there was no previous dump with identical questions.
+   - Do not block the turn waiting for that answer.
+   - When a `stop` hook or the 5-minute tick reports an open-question miss, fork a worker whose job is that unanswered question before you stop.
    ```
 
-2. **Hooks and recorders.** Copy [templates/cursor/open-question-hooks.json](../templates/cursor/open-question-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/question_state.py](../templates/cursor/hooks/question_state.py), [templates/cursor/hooks/fire_question.py](../templates/cursor/hooks/fire_question.py), [templates/cursor/hooks/record_question_tool.py](../templates/cursor/hooks/record_question_tool.py), [templates/cursor/hooks/record_question_reply.py](../templates/cursor/hooks/record_question_reply.py) and [templates/cursor/hooks/question_stop.py](../templates/cursor/hooks/question_stop.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these four events to it.
+2. **Hooks and recorders.** Copy [templates/cursor/open-question-hooks.json](../templates/cursor/open-question-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/question_state.py](../templates/cursor/hooks/question_state.py), [templates/cursor/hooks/fire_question.py](../templates/cursor/hooks/fire_question.py), [templates/cursor/hooks/record_question_tool.py](../templates/cursor/hooks/record_question_tool.py), [templates/cursor/hooks/record_question_reply.py](../templates/cursor/hooks/record_question_reply.py), [templates/cursor/hooks/record_question_subagent.py](../templates/cursor/hooks/record_question_subagent.py), [templates/cursor/hooks/question_stop.py](../templates/cursor/hooks/question_stop.py) and [templates/cursor/hooks/question_tick.py](../templates/cursor/hooks/question_tick.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these five events to it. Cursor has no timer hook, so run `python .cursor/hooks/question_tick.py` at least every 5 minutes from a scheduler, and at least every hour for the dump.
 
    ```json
    {
@@ -314,6 +319,9 @@ Goal: before the coordinator ends a turn, each question Loom asked must be answe
        "afterAgentResponse": [
          { "command": "python .cursor/hooks/record_question_reply.py", "timeout": 10 }
        ],
+       "subagentStop": [
+         { "command": "python .cursor/hooks/record_question_subagent.py", "timeout": 10, "loop_limit": 3 }
+       ],
        "stop": [
          { "command": "python .cursor/hooks/question_stop.py", "timeout": 10, "loop_limit": 3 }
        ]
@@ -321,21 +329,28 @@ Goal: before the coordinator ends a turn, each question Loom asked must be answe
    }
    ```
 
-3. **On each user prompt.** `fire_question.py` records questions from the prompt. A worker report is not a Loom question. The hook returns `"continue": true` and does not answer the question.
-4. **After a tool call.** `record_question_tool.py` records a `Task` launch, or a `SendToAgent` call, as a worker assigned to answer the open question. A `CallDynamicTool` wrapper around `SendToAgent` counts the same way.
-5. **After the reply.** `record_question_reply.py` saves the assistant text. An `ANSWER:` line counts as an answer. A `PLAN:` line that only says work is still running does not.
-6. **When the agent stops.** `question_stop.py` runs only when `status` is `"completed"`. If a question is still open and no worker was assigned, it returns this `followup_message`:
+3. **On each user prompt.** `fire_question.py` records questions from the prompt and reclassifies recorded questions. A worker report is not a user question. A worker report can answer a recorded question. The hook returns `"continue": true` and does not answer the question.
+4. **After a tool call.** `record_question_tool.py` marks a question as being answered only when a new `Task`, `CreateAgent`, or `CreateGoal` is forked whose job is that answer. `SendToAgent` to an existing worker does not count. A `Task` resume does not count.
+5. **After the reply.** `record_question_reply.py` saves the assistant text. A reply that actually answers removes the question. A `STATUS` or `PLAN` line that only says the check is underway does not count as answered.
+6. **When a forked worker finishes.** `record_question_subagent.py` removes the question if the worker report answers it. If the worker finished without that answer, the question is unanswered.
+7. **When the agent stops.** `question_stop.py` runs only when `status` is `"completed"`. It reclassifies each recorded question. If a question is unanswered, it returns this `followup_message`:
 
-   > Open-question miss: Loom asked a question, and this turn ended without answering it and without assigning a worker to answer it. Answer each open question, or assign a worker to answer it, before you stop. Do not wait for that answer before ending the turn.
+   > Open-question miss: a recorded user question is unanswered. Fork a worker whose job is that answer. A STATUS line that only says the check is underway does not count as answered. Do not wait for that answer before ending the turn.
 
-   The agent then answers or assigns a worker. The check itself does not answer, start a worker, call a network API, or wait.
+8. **At least every 5 minutes.** `question_tick.py` reclassifies recorded questions. A question marked being answered with no answer after 5 minutes becomes unanswered. Every hour, if open questions remain and that list is not identical to the previous dump, the tick or the stop check returns:
+
+   > Open questions:
+   > - the recorded question text
+
+   The agent then forks a worker whose job is the unanswered question, and dumps the open list when asked. The check itself does not answer, start a worker, call a network API, or wait.
 
 Limits of this setup:
 
 - The scripted check treats a prompt with a question mark, a question word, or `Loom asks` as a question. A question worded as a statement is not caught.
-- A worker report is not treated as a Loom question.
+- A worker report is not treated as a user question.
+- Cursor has no timer hook. The 5-minute reclassify and the hourly dump need `question_tick.py` on a scheduler.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
-- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
+- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn or the next tick.
 
 ## The Terminal UI
 

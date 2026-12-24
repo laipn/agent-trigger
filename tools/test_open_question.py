@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the open-question recorders and stop check.
+"""Tests for the open-question recorders, tick, and stop check.
 
 Run: python3 -m unittest discover -s tools -p 'test_*.py' -v
 """
@@ -14,14 +14,18 @@ import unittest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, "templates", "cursor", "hooks")
 MISS_PREFIX = "Open-question miss:"
+DUMP_PREFIX = "Open questions:"
 QUESTION = "What type of failures and warnings remain after the type fixes?"
 WORKER = "bc-b9798625-c52e-5cbe-8e1c-f01cb816ff72"
 
 
-def run_hook(script, payload, env):
+def run_hook(script, payload, env, args=None):
+    cmd = [sys.executable, os.path.join(HOOKS, script)]
+    if args:
+        cmd.extend(args)
     proc = subprocess.run(
-        [sys.executable, os.path.join(HOOKS, script)],
-        input=json.dumps(payload),
+        cmd,
+        input=json.dumps(payload) if payload is not None else "",
         capture_output=True,
         text=True,
         env=env,
@@ -37,17 +41,19 @@ class OpenQuestionCheck(unittest.TestCase):
         self.env["TMPDIR"] = self.tmp.name
         self.env["TEMP"] = self.tmp.name
         self.env["TMP"] = self.tmp.name
+        self.env["OPEN_QUESTION_CHECK_S"] = "300"
+        self.env["OPEN_QUESTION_DUMP_S"] = "3600"
         self.cid = "conv-open-question-1"
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def prompt(self, text, conversation_id=None):
+    def prompt(self, text, conversation_id=None, generation_id="gen-1"):
         code, out, err = run_hook(
             "fire_question.py",
             {
                 "conversation_id": conversation_id or self.cid,
-                "generation_id": "gen-1",
+                "generation_id": generation_id,
                 "prompt": text,
                 "hook_event_name": "beforeSubmitPrompt",
             },
@@ -100,6 +106,40 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertEqual(code, 0, err)
         return out
 
+    def tick(self, conversation_id=None):
+        code, out, err = run_hook(
+            "question_tick.py",
+            None,
+            self.env,
+            args=["--conversation-id", conversation_id or self.cid],
+        )
+        self.assertEqual(code, 0, err)
+        return out
+
+    def load_state(self):
+        sys.path.insert(0, HOOKS)
+        import question_state as qs
+
+        old_tempdir = tempfile.tempdir
+        tempfile.tempdir = self.tmp.name
+        try:
+            return qs.load_state(self.cid), qs
+        finally:
+            tempfile.tempdir = old_tempdir
+
+    def save_state(self, state):
+        sys.path.insert(0, HOOKS)
+        import question_state as qs
+
+        old_tempdir = tempfile.tempdir
+        tempfile.tempdir = self.tmp.name
+        try:
+            path = qs.state_path(self.cid)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        finally:
+            tempfile.tempdir = old_tempdir
+
     def test_miss_when_question_is_dropped(self):
         self.prompt(QUESTION)
         self.reply("PLAN: The check is still running.")
@@ -111,13 +151,13 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
         self.assertEqual(self.stop(), "")
 
-    def test_no_miss_when_worker_is_assigned(self):
+    def test_no_miss_when_worker_is_forked_for_the_answer(self):
         self.prompt(QUESTION)
-        self.tool("Task", {"description": "group remaining verify failures"})
-        self.reply("PLAN: A worker is grouping the remaining failures.")
+        self.tool("Task", {"description": "Answer the remaining verify failures question"})
+        self.reply("PLAN: A worker is answering the remaining failures question.")
         self.assertEqual(self.stop(), "")
 
-    def test_send_to_agent_counts_as_assigned(self):
+    def test_send_to_agent_does_not_count_as_being_answered(self):
         self.prompt(QUESTION)
         self.tool(
             "CallDynamicTool",
@@ -131,6 +171,27 @@ class OpenQuestionCheck(unittest.TestCase):
             },
         )
         self.reply("PLAN: The worker is grouping the remaining failures.")
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_status_underway_is_not_an_answer(self):
+        self.prompt("Are you outperforming the body-tracking at finding faces?")
+        self.reply(
+            "STATUS: [Face check](https://cursor.com/agents/%s):\n"
+            "Checking whether face finding outperformed body tracking."
+            % WORKER
+        )
+        data = json.loads(self.stop())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+        self.assertIn("underway", data["followup_message"])
+
+    def test_status_with_the_answer_counts(self):
+        self.prompt("Are you outperforming the body-tracking at finding faces?")
+        self.reply(
+            "STATUS: [Face check](https://cursor.com/agents/%s):\n"
+            "No. The reframe used the same face boxes as body tracking."
+            % WORKER
+        )
         self.assertEqual(self.stop(), "")
 
     def test_ordinary_prompt_does_not_require_an_answer(self):
@@ -138,7 +199,7 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("PLAN: The rebuild is still running.")
         self.assertEqual(self.stop(), "")
 
-    def test_worker_report_is_not_a_loom_question(self):
+    def test_worker_report_is_not_a_user_question(self):
         self.prompt("Worker %s reports: Overlay areas finished. What next?" % WORKER)
         self.reply("PLAN: Sending the next step.")
         self.assertEqual(self.stop(), "")
@@ -158,10 +219,15 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertNotIn("subprocess", source)
         self.assertNotIn("sleep", source)
         self.assertNotIn("urllib", source)
+        with open(os.path.join(HOOKS, "question_tick.py"), encoding="utf-8") as f:
+            tick = f.read()
+        self.assertNotIn("subprocess", tick)
+        self.assertNotIn("sleep", tick)
         self.prompt(QUESTION)
         self.reply("PLAN: The check is still running.")
         data = json.loads(self.stop())
         self.assertIn("Do not wait", data["followup_message"])
+        self.assertIn("Fork a worker", data["followup_message"])
 
     def test_acknowledgment_is_not_an_answer(self):
         self.prompt(QUESTION)
@@ -185,14 +251,14 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("PLAN: The check is still running.")
         self.assertEqual(self.stop(), "")
 
-    def test_unrelated_task_does_not_assign_the_question(self):
+    def test_unrelated_task_does_not_mark_the_question_being_answered(self):
         self.prompt(QUESTION)
         self.tool("Task", {"description": "Continue the rebuild."})
         self.reply("PLAN: The rebuild is still running.")
         data = json.loads(self.stop())
         self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
 
-    def test_mixed_worker_report_keeps_the_loom_question(self):
+    def test_mixed_worker_report_keeps_the_user_question(self):
         self.prompt(
             "Worker %s reports: Overlay areas finished. Loom asks: What type of failures remain?"
             % WORKER
@@ -200,6 +266,74 @@ class OpenQuestionCheck(unittest.TestCase):
         self.reply("PLAN: The check is still running.")
         data = json.loads(self.stop())
         self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_worker_report_can_answer_a_recorded_question(self):
+        self.prompt("Are you outperforming the body-tracking at finding faces?")
+        self.tool(
+            "Task",
+            {"description": "Answer whether face finding outperformed body tracking"},
+            output="started %s" % WORKER,
+        )
+        self.prompt(
+            "Worker %s reports: No. The reframe used the same face boxes as body tracking."
+            % WORKER,
+        )
+        self.reply("STATUS: The worker report is in.")
+        self.assertEqual(self.stop(), "")
+
+    def test_stalled_fork_becomes_unanswered_after_five_minutes(self):
+        self.env["OPEN_QUESTION_CHECK_S"] = "1"
+        self.prompt(QUESTION)
+        self.tool(
+            "Task",
+            {"description": "Answer the remaining failures question"},
+            output="started %s" % WORKER,
+        )
+        self.reply("PLAN: A worker is answering the remaining failures question.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        for item in state.get("questions") or []:
+            item["forked_at"] = time.time() - 5
+            item["status"] = "being_answered"
+        self.save_state(state)
+        data = json.loads(self.tick())
+        self.assertTrue(data["followup_message"].startswith(MISS_PREFIX))
+
+    def test_hourly_dump_skips_an_identical_list(self):
+        self.env["OPEN_QUESTION_DUMP_S"] = "1"
+        self.prompt(QUESTION)
+        self.tool("Task", {"description": "Answer the remaining failures question"})
+        self.reply("PLAN: A worker is answering the remaining failures question.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        state["dump_started_at"] = time.time() - 5
+        self.save_state(state)
+        first = json.loads(self.tick())
+        self.assertIn(DUMP_PREFIX, first["followup_message"])
+        self.assertIn(QUESTION, first["followup_message"])
+        second = self.tick()
+        self.assertEqual(second, "")
+
+    def test_hourly_dump_runs_when_the_list_changes(self):
+        self.env["OPEN_QUESTION_DUMP_S"] = "1"
+        self.prompt(QUESTION)
+        self.tool("Task", {"description": "Answer the remaining failures question"})
+        self.reply("PLAN: A worker is answering the remaining failures question.")
+        self.assertEqual(self.stop(), "")
+        state, _qs = self.load_state()
+        state["dump_started_at"] = time.time() - 5
+        self.save_state(state)
+        first = json.loads(self.tick())
+        self.assertIn(QUESTION, first["followup_message"])
+        self.prompt("How many warnings remain?")
+        self.tool("Task", {"description": "Answer how many warnings remain"})
+        self.reply("PLAN: A worker is answering the warnings question.")
+        self.stop()
+        state, _qs = self.load_state()
+        state["last_dump_at"] = time.time() - 5
+        self.save_state(state)
+        later = json.loads(self.tick())
+        self.assertIn("How many warnings remain?", later["followup_message"])
 
     def test_stale_lock_recovery_keeps_a_fresh_lock(self):
         sys.path.insert(0, HOOKS)
@@ -240,7 +374,9 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertIn("templates/cursor/hooks/fire_question.py", text)
         self.assertIn("templates/cursor/hooks/record_question_tool.py", text)
         self.assertIn("templates/cursor/hooks/question_stop.py", text)
+        self.assertIn("templates/cursor/hooks/question_tick.py", text)
         self.assertIn("templates/cursor/rules/open-question.mdc", text)
+        self.assertIn("every hour", text)
 
 
 if __name__ == "__main__":
