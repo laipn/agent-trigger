@@ -15,6 +15,7 @@ The repo is mostly documentation. It defines a small model, describes three ways
 - [templates/](templates/): a skill template, an AGENTS.md trigger table, hook configs for Claude Code and Cursor, and a Cursor rule and hook scripts for edit checks.
 - [tools/check_triggers.py](tools/check_triggers.py): checks that a trigger table and a skills folder agree.
 - [hooks/pre-commit](hooks/pre-commit) and [.github/workflows/check-triggers.yml](.github/workflows/check-triggers.yml): run the checker before a commit and in CI.
+- `AGENTS.md` and `.cursor/`: the agent-ops rules plus Cursor always-on rules and command hooks for reply prefixes, question tracking, keep working, coordinator next step, and new-task handoff. A worker that clones this repo loads those files. Cursor has no timer hook, so a background loop runs the five-minute question tick while the machine stays up.
 
 ## Quick start
 
