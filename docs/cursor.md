@@ -278,11 +278,11 @@ Limits of this setup:
 
 ## Worked example: open question
 
-Goal: record each user question. On every turn, and at least every 5 minutes, mark it as being answered, answered, or unanswered. Remove it once a reply actually answers it. A STATUS line that only says the check is underway does not count as answered. If it is unanswered, fork a worker whose job is that answer. Dump the list of open questions every hour, as long as there was no previous dump with identical questions. Do not block the turn waiting for that answer. The check does not answer the question or start a worker.
+Goal: record each user question. On every turn, and at least every 5 minutes, mark it as being answered, answered, or unanswered. Remove it once a reply actually answers it. A STATUS line that only says the check is underway does not count as answered. If it is unanswered, fork a worker whose job is that answer. Keep a markdown file of the open questions at `.cursor/open-questions.md` and update it when the list changes. Dump that list every hour unless the same questions were already dumped. Do not block the turn waiting for that answer. The check does not answer the question or start a worker.
 
 | ID | Event | Condition | Action | Enforcement |
 | --- | --- | --- | --- | --- |
-| open-question | User message, agent finishes, or 5-minute tick | A user question is recorded | Mark the question being answered, answered, or unanswered. Remove it once a reply actually answers it. If it is unanswered, fork a worker whose job is that answer. Dump the list of open questions every hour, as long as there was no previous dump with identical questions | tool hook |
+| open-question | User message, agent finishes, or 5-minute tick | A user question is recorded | Mark the question being answered, answered, or unanswered. Remove it once a reply actually answers it. If it is unanswered, fork a worker whose job is that answer. Keep `.cursor/open-questions.md` updated when the list changes. Dump that list every hour unless the same questions were already dumped | tool hook |
 
 1. **Always-on rule.** Copy [templates/cursor/rules/open-question.mdc](../templates/cursor/rules/open-question.mdc) to `.cursor/rules/open-question.mdc`. Its `alwaysApply` keeps the open-question rule in context every session. This part is best effort.
 
@@ -299,7 +299,8 @@ Goal: record each user question. On every turn, and at least every 5 minutes, ma
    - Remove a question once a reply actually answers it.
    - A STATUS line that only says the check is underway does not count as answered.
    - If a question is unanswered, fork a worker whose job is that answer.
-   - Dump the list of open questions every hour, as long as there was no previous dump with identical questions.
+   - Keep a markdown file of the open questions at `.cursor/open-questions.md`. Update it when the list changes.
+   - Dump that list every hour unless the same questions were already dumped.
    - Do not block the turn waiting for that answer.
    - When a `stop` hook or the 5-minute tick reports an open-question miss, fork a worker whose job is that unanswered question before you stop.
    ```
@@ -337,19 +338,16 @@ Goal: record each user question. On every turn, and at least every 5 minutes, ma
 
    > Open-question miss: a recorded user question is unanswered. Fork a worker whose job is that answer. A STATUS line that only says the check is underway does not count as answered. Do not wait for that answer before ending the turn.
 
-8. **At least every 5 minutes.** `question_tick.py` reclassifies recorded questions. A question marked being answered with no answer after 5 minutes becomes unanswered. Every hour, if open questions remain and that list is not identical to the previous dump, the tick or the stop check returns:
+8. **At least every 5 minutes.** `question_tick.py` reclassifies recorded questions. A question marked being answered with no answer after 5 minutes becomes unanswered. The check writes the open questions to `.cursor/open-questions.md` and updates that file when the list changes. Every hour, if open questions remain and that list is not identical to the previous dump, the tick or the stop check returns the contents of that file under `Open questions:`.
 
-   > Open questions:
-   > - the recorded question text
-
-   The agent then forks a worker whose job is the unanswered question, and dumps the open list when asked. The check itself does not answer, start a worker, call a network API, or wait.
+   The agent then forks a worker whose job is the unanswered question, and dumps that list when asked. The check itself does not answer, start a worker, call a network API, or wait.
 
 Limits of this setup:
 
 - The scripted check treats a prompt with a question mark, a question word, or `Loom asks` as a question. A question worded as a statement is not caught.
 - A worker report is not treated as a user question.
 - Cursor has no timer hook. The 5-minute reclassify and the hourly dump need `question_tick.py` on a scheduler.
-- Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
+- Recorders write a state file in the temporary folder, named from the conversation id. They also write `.cursor/open-questions.md`. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn or the next tick.
 
 ## The Terminal UI

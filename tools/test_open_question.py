@@ -43,6 +43,8 @@ class OpenQuestionCheck(unittest.TestCase):
         self.env["TMP"] = self.tmp.name
         self.env["OPEN_QUESTION_CHECK_S"] = "300"
         self.env["OPEN_QUESTION_DUMP_S"] = "3600"
+        self.list_path = os.path.join(self.tmp.name, "open-questions.md")
+        self.env["OPEN_QUESTION_LIST_PATH"] = self.list_path
         self.cid = "conv-open-question-1"
 
     def tearDown(self):
@@ -311,6 +313,9 @@ class OpenQuestionCheck(unittest.TestCase):
         first = json.loads(self.tick())
         self.assertIn(DUMP_PREFIX, first["followup_message"])
         self.assertIn(QUESTION, first["followup_message"])
+        with open(self.list_path, encoding="utf-8") as f:
+            listed = f.read()
+        self.assertIn(QUESTION, listed)
         second = self.tick()
         self.assertEqual(second, "")
 
@@ -377,6 +382,19 @@ class OpenQuestionCheck(unittest.TestCase):
         self.assertIn("templates/cursor/hooks/question_tick.py", text)
         self.assertIn("templates/cursor/rules/open-question.mdc", text)
         self.assertIn("every hour", text)
+        self.assertIn(".cursor/open-questions.md", text)
+
+    def test_list_file_updates_when_the_list_changes(self):
+        self.prompt(QUESTION)
+        with open(self.list_path, encoding="utf-8") as f:
+            first = f.read()
+        self.assertIn(QUESTION, first)
+        self.reply("ANSWER: Overlay gaps remain. Track names are agent logic.")
+        self.assertEqual(self.stop(), "")
+        with open(self.list_path, encoding="utf-8") as f:
+            after = f.read()
+        self.assertNotIn(QUESTION, after)
+        self.assertIn("None.", after)
 
 
 if __name__ == "__main__":
