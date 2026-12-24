@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      { "command": "python .cursor/hooks/fire_question.py", "timeout": 10 }
+    ],
+    "postToolUse": [
+      { "command": "python .cursor/hooks/record_question_tool.py", "timeout": 10 }
+    ],
+    "afterAgentResponse": [
+      { "command": "python .cursor/hooks/record_question_reply.py", "timeout": 10 }
+    ],
+    "stop": [
+      { "command": "python .cursor/hooks/question_stop.py", "timeout": 10, "loop_limit": 3 }
+    ]
+  }
+}
