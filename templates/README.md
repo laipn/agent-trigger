@@ -5,6 +5,6 @@
 - [claude-code-settings.json](claude-code-settings.json): Claude Code hooks. Copy to `.claude/settings.json`.
 - [claude-code-branch-head-check.sh](claude-code-branch-head-check.sh): a `UserPromptSubmit` hook script that reports a moved branch head.
 - [cursor-hooks.json](cursor-hooks.json): Cursor hooks. Copy to `.cursor/hooks.json`.
-- [cursor/](cursor/): a Cursor rule with `globs`, a `hooks.json` with `afterFileEdit` and `stop` hooks, and the two Python hook scripts, for the edit checks of a rule doc. Also an always-on rule, recorders and a `stop` hook for a missed new-task handoff, and an always-on rule, recorders and a `stop` hook for reply prefixes. See [docs/cursor.md](../docs/cursor.md).
+- [cursor/](cursor/): a Cursor rule with `globs`, a `hooks.json` with `afterFileEdit` and `stop` hooks, and the two Python hook scripts, for the edit checks of a rule doc. Also an always-on rule, recorders and a `stop` hook for a missed new-task handoff, an always-on rule, recorders and a `stop` hook for reply prefixes, and an always-on rule, recorders and a `stop` hook for a coordinator next step. See [docs/cursor.md](../docs/cursor.md).
 
 Hook scripts must be executable (`chmod +x`). Review them before you enable them.

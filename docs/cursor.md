@@ -1,8 +1,8 @@
 # Cursor rules and hooks
 
-Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc, for a new task while work is running, and for reply prefixes.
+Cursor has two features that carry triggers: **rules**, instruction files that Cursor adds to the model's context, and **hooks**, scripts that Cursor runs at fixed points of the agent loop. A rule is context, so it is still best effort. A hook runs without the model deciding, so it is a guaranteed run. This page maps each trigger to those features and gives worked examples for the edit checks of a rule doc, for a new task while work is running, for reply prefixes, and for a coordinator next step after an unfinished worker report.
 
-It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Three worked examples follow: edit checks for a rule doc, a stop check for a new task while work is running, and a stop check for reply prefixes.
+It follows the Cursor docs as of December 2026: [Rules](https://cursor.com/docs/context/rules) and [Hooks](https://cursor.com/docs/agent/hooks). Those pages now redirect to the docs of the Cursor desktop app's Agents Window. Both features change, so check the linked docs before relying on a field. For a short comparison with Claude Code and Codex, see [prompt-hooks.md](prompt-hooks.md#cursor). Four worked examples follow: edit checks for a rule doc, a stop check for a new task while work is running, a stop check for reply prefixes, and a stop check for a coordinator next step.
 
 ## Rules
 
@@ -211,6 +211,68 @@ Goal: before the agent replies to the user, fire the prefix event. When the agen
 Limits of this setup:
 
 - The scripted check looks at the first non-empty line of the reply. A prefix later in the reply does not count.
+- Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
+- `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
+
+## Worked example: coordinator next step
+
+Goal: when a worker reports and its task is still unfinished, the coordinator sends that worker the next step before the coordinator ends its turn. A worker notice is not enough. When the agent finishes without that send, report a miss. The check does not send the next step.
+
+| ID | Event | Condition | Action | Enforcement |
+| --- | --- | --- | --- | --- |
+| coordinator-next-step | Agent finishes | A worker reported unfinished work | Send that worker the next step before the turn ends | tool hook |
+
+1. **Always-on rule.** Copy [templates/cursor/rules/coordinator-next-step.mdc](../templates/cursor/rules/coordinator-next-step.mdc) to `.cursor/rules/coordinator-next-step.mdc`. Its `alwaysApply` keeps the next-step rule in context every session. This part is best effort.
+
+   ```markdown
+   ---
+   description: Coordinator sends the next step after an unfinished worker report
+   alwaysApply: true
+   ---
+
+   # Coordinator next step
+
+   - When a worker reports and its task is still unfinished, send that worker the next step before you end the turn.
+   - A worker notice is not enough. Telling the user that the worker reported does not send the next step.
+   - When a `stop` hook reports a coordinator next-step miss, send each unfinished linked worker its next step before you stop.
+   ```
+
+2. **Hooks and recorders.** Copy [templates/cursor/coordinator-next-step-hooks.json](../templates/cursor/coordinator-next-step-hooks.json) to `.cursor/hooks.json`, and copy [templates/cursor/hooks/next_step_state.py](../templates/cursor/hooks/next_step_state.py), [templates/cursor/hooks/fire_next_step.py](../templates/cursor/hooks/fire_next_step.py), [templates/cursor/hooks/record_next_step_tool.py](../templates/cursor/hooks/record_next_step_tool.py), [templates/cursor/hooks/record_next_step_reply.py](../templates/cursor/hooks/record_next_step_reply.py) and [templates/cursor/hooks/next_step_stop.py](../templates/cursor/hooks/next_step_stop.py) to `.cursor/hooks/`. If `.cursor/hooks.json` already lists other hooks, add these four events to it.
+
+   ```json
+   {
+     "version": 1,
+     "hooks": {
+       "beforeSubmitPrompt": [
+         { "command": "python .cursor/hooks/fire_next_step.py", "timeout": 10 }
+       ],
+       "postToolUse": [
+         { "command": "python .cursor/hooks/record_next_step_tool.py", "timeout": 10 }
+       ],
+       "afterAgentResponse": [
+         { "command": "python .cursor/hooks/record_next_step_reply.py", "timeout": 10 }
+       ],
+       "stop": [
+         { "command": "python .cursor/hooks/next_step_stop.py", "timeout": 10, "loop_limit": 3 }
+       ]
+     }
+   }
+   ```
+
+3. **On each user prompt.** `fire_next_step.py` records worker ids from a worker report. An unfinished report marks those workers as needing a next step. A finished report clears them. The hook returns `"continue": true` and does not send a next step.
+4. **After a tool call.** `record_next_step_tool.py` records a `SendToAgent` call, or a `Task` resume, as the next step sent to that worker. A `CallDynamicTool` wrapper around `SendToAgent` counts the same way. Only the target worker id counts. A new `Task` launch records the new worker and counts the kickoff as its first step.
+5. **After the reply.** `record_next_step_reply.py` saves the assistant text. A user-visible worker notice does not count as sending the next step.
+6. **When the agent stops.** `next_step_stop.py` runs only when `status` is `"completed"`. If a worker reported unfinished work and that worker was not sent a next step, it returns this `followup_message`:
+
+   > Coordinator next-step miss: a worker reported unfinished work, and this turn ended without sending that worker the next step. Send each unfinished linked worker its next step before you stop. A worker notice is not enough.
+
+   The agent then sends the next step. The check itself does not send a message, call a network API, or start a worker.
+
+Limits of this setup:
+
+- The scripted check treats a prompt or tool result with a worker chat id and report language as a worker report. A report that names no worker id is not caught.
+- A user-visible reply that names the next step is still a miss until `SendToAgent` or a `Task` resume is recorded.
+- A send to the target worker counts as the next step. The check does not judge whether the message text is a next step.
 - Recorders write a state file in the temporary folder, named from the conversation id. If a recorder did not run, the stop check returns nothing.
 - `loop_limit` stops the follow-ups after its count. A miss left at that point stays until a later turn.
 
