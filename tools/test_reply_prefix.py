@@ -15,13 +15,17 @@ HOOKS = os.path.join(REPO, "templates", "cursor", "hooks")
 MISS = (
     "Reply prefix miss: the user-visible reply has no prefix line. "
     "Rewrite the reply so it starts with a prefix in the form "
-    "`STATUS: [Task](https://cursor.com/agents/<id>):`, using STATUS, PLAN, "
+    "`STATUS: [Task](https://cursor.com/agents/<id>):`, using STATUS, PLAN, CHECK, "
     "EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. "
     "Put each prefix on its own line."
 )
 PREFIXED = (
     "ANSWER: [Prefix trigger](https://cursor.com/agents/bc-0f424236-f81d-50cb-900f-ac39ca6d639b):\n"
     "The reply starts with a prefix line."
+)
+CHECKED = (
+    "CHECK: [Prefix trigger](https://cursor.com/agents/bc-0f424236-f81d-50cb-900f-ac39ca6d639b):\n"
+    "The prefix check is underway."
 )
 
 
@@ -101,6 +105,11 @@ class PrefixCheck(unittest.TestCase):
     def test_no_miss_when_reply_starts_with_a_prefix(self):
         self.prompt("Change agent-ops to demand prefixes")
         self.reply(PREFIXED)
+        self.assertEqual(self.stop(), "")
+
+    def test_no_miss_when_reply_starts_with_check(self):
+        self.prompt("Change agent-ops to demand prefixes")
+        self.reply(CHECKED)
         self.assertEqual(self.stop(), "")
 
     def test_prefix_later_in_the_reply_is_still_a_miss(self):

@@ -177,7 +177,7 @@ Goal: before the agent replies to the user, fire the prefix event. When the agen
    # Reply prefixes
 
    - Before you reply to the user, fire the prefix event: lead the reply with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`.
-   - Use STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line, ending at the final colon. Start the sentence on the next line.
+   - Use STATUS, PLAN, CHECK, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line, ending at the final colon. Start the sentence on the next line.
    - When a `stop` hook reports a reply prefix miss, rewrite the reply so it starts with a prefix line.
    ```
 
@@ -204,7 +204,7 @@ Goal: before the agent replies to the user, fire the prefix event. When the agen
 4. **After the reply.** `record_prefix_reply.py` saves the assistant text.
 5. **When the agent stops.** `prefix_stop.py` runs only when `status` is `"completed"`. If a prefix was due and the reply does not start with a prefix line, it returns this `followup_message`:
 
-   > Reply prefix miss: the user-visible reply has no prefix line. Rewrite the reply so it starts with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`, using STATUS, PLAN, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line.
+   > Reply prefix miss: the user-visible reply has no prefix line. Rewrite the reply so it starts with a prefix in the form `STATUS: [Task](https://cursor.com/agents/<id>):`, using STATUS, PLAN, CHECK, EDIT, NEED YOU, CLARIFICATION, WARNING, ANSWER, FOLLOW UP, DONE, or SUMMARY. Put each prefix on its own line.
 
    The agent then rewrites the reply. The check itself does not rewrite the reply.
 
